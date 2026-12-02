@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from ..config import settings
 from ..db import SessionLocal
+from ..ml.learning.windows import save_window
 from ..ml.types import DetectedEvent
 from ..models import AlertRule, Event
 from .hub import hub
@@ -23,6 +24,9 @@ DEFAULT_ALERTS = {
     ("anomaly", "fall"): "critical",
     ("imu", "fall"): "critical",
     ("interaction", "fight"): "high",
+    ("interaction", "fighting"): "high",
+    ("interaction", "pushing"): "medium",
+    ("action", "falling"): "critical",
     ("person", "face_match"): "high",
     ("geofence", "breach"): "high",
 }
@@ -73,10 +77,18 @@ class EventService:
                 p.write_bytes(jpeg)
                 snapshot = str(p)
 
+            data = dict(ev.data)
+            if ev.window is not None and ev.task:
+                # keep the keypoint window so the operator can confirm / correct the label (feedback -> dataset)
+                ts = datetime.now(timezone.utc)
+                rel = f"{device_id}/{ts:%Y%m%d_%H%M%S_%f}_{ev.task}.npz"
+                save_window(settings.action_windows_dir / rel, ev.window)
+                data.update(task=ev.task, window_file=rel)
+
             with SessionLocal() as db:
                 row = Event(device_id=device_id, category=ev.category, type=ev.type, severity=severity,
                             track_id=ev.track_id, person_id=ev.person_id, confidence=ev.confidence,
-                            lat=lat, lon=lon, data=ev.data, snapshot_path=snapshot,
+                            lat=lat, lon=lon, data=data, snapshot_path=snapshot,
                             recording_id=recording_id, alert=is_alert)
                 db.add(row)
                 db.commit()
@@ -85,7 +97,7 @@ class EventService:
                     "event": {"id": row.id, "ts": row.ts.isoformat(), "device_id": device_id,
                               "category": ev.category, "event_type": ev.type, "severity": severity,
                               "track_id": ev.track_id, "person_id": ev.person_id,
-                              "confidence": ev.confidence, "lat": lat, "lon": lon, "data": ev.data,
+                              "confidence": ev.confidence, "lat": lat, "lon": lon, "data": data,
                               "rule": rule.name if rule else None, "recording_id": recording_id},
                 }
             await hub.broadcast(payload, device_id)

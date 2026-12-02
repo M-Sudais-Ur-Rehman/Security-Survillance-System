@@ -12,6 +12,7 @@ from .types import DetectedEvent, Detection
 
 LOITER_SECONDS = 30.0
 CROWD_SIZE = 5
+IDLE_ACTIONS = {"standing", "sitting", "walking", "unknown"}
 
 
 class AnomalyDetector:
@@ -25,7 +26,8 @@ class AnomalyDetector:
         for d in dets:
             t0, c0, h0 = self.first_seen.setdefault(d.track_id, (now, d.center, d.height))
             moved = math.dist(c0, d.center) / max(h0, 1)
-            if now - t0 > LOITER_SECONDS and moved < 1.0:
+            # only "idle" people loiter: someone punching / falling in place must not be reported as loitering
+            if now - t0 > LOITER_SECONDS and moved < 1.0 and d.action in IDLE_ACTIONS:
                 events.append(DetectedEvent("anomaly", "loitering", 0.7, d.track_id, d.person_id,
                                             {"seconds": round(now - t0)}))
             prev = self.prev_action.get(d.track_id)

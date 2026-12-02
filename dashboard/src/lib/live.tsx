@@ -3,10 +3,12 @@ import { createContext, ReactNode, useContext, useEffect, useRef, useState } fro
 import { getToken } from "./api";
 
 export interface DetectionMsg {
-  track_id: number; bbox: [number, number, number, number]; conf: number; action: string;
+  track_id: number; bbox: [number, number, number, number]; conf: number; action: string; action_conf?: number | null;
   person_id: number | null; person_name: string | null; keypoints?: [number, number, number][];
 }
-export interface FrameMsg { type: "frame"; device_id: number; ts: number; jpeg: string; width: number; height: number; detections: DetectionMsg[]; recording: boolean; latency_ms: number }
+export interface FrameMsg { type: "frame"; device_id: number; ts: number; jpeg: string; width: number; height: number; detections: DetectionMsg[]; recording: boolean; latency_ms: number;
+  labeling?: LabelingStatus | null; models?: { action: number; interaction: number } }
+export interface LabelingStatus { task: string; label: string; state: "countdown" | "recording" | "done"; remaining: number; count: number }
 export interface LiveEvent {
   id: number; ts: string; device_id: number; category: string; event_type: string; severity: string;
   track_id: number | null; person_id: number | null; confidence: number | null; lat: number | null; lon: number | null;

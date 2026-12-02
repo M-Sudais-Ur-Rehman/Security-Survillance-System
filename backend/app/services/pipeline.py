@@ -4,8 +4,11 @@ The sensor WebSocket hands frames/IMU/GPS to DevicePipeline. Frames go into a 1-
 "latest frame" mailbox (old frames are dropped, so a slow model never builds lag), and a
 background task analyses at most PROCESS_FPS frames per second in a worker thread:
 
-  frame -> PoseTracker (YOLO-pose + ByteTrack) -> ActionRecognizer -> FaceRecognizer (every N frames per track)
-        -> InteractionDetector + AnomalyDetector -> EventService (alerts, DB, clips) -> DashboardHub
+  frame -> PoseTracker (YOLO-pose + ByteTrack) -> LearnedActionRecognizer -> FaceRecognizer (every N frames per track)
+        -> LearnedInteractionDetector + AnomalyDetector -> EventService (alerts, DB, clips) -> DashboardHub
+
+Action and interaction events carry their keypoint window so operators can confirm/correct them
+(training data). start_labeling() records labelled windows for the dashboard's recording tool.
 """
 import asyncio
 import base64
@@ -19,12 +22,13 @@ from sqlalchemy import select
 
 from ..config import settings
 from ..db import SessionLocal
-from ..ml.actions import ActionRecognizer
 from ..ml.anomaly import AnomalyDetector
 from ..ml.face import get_face_recognizer
 from ..ml.geofence import point_in_polygon
 from ..ml.imu import IMUAnalyzer
-from ..ml.interaction import InteractionDetector
+from ..ml.learning.dataset import add_sample
+from ..ml.learning.live import LearnedActionRecognizer, LearnedInteractionDetector
+from ..ml.learning.windows import duration
 from ..ml.pose_tracker import PoseTracker
 from ..ml.types import DetectedEvent, Detection
 from ..models import Device, Geofence, SensorSample
@@ -41,8 +45,8 @@ class DevicePipeline:
         self.device_id = device_id
         self.name = name
         self.pose = PoseTracker()
-        self.actions = ActionRecognizer()
-        self.interactions = InteractionDetector()
+        self.actions = LearnedActionRecognizer(device_id)
+        self.interactions = LearnedInteractionDetector(self.actions, device_id)
         self.anomalies = AnomalyDetector()
         self.imu = IMUAnalyzer()
         self.recorder = DeviceRecorder(device_id)
@@ -55,6 +59,7 @@ class DevicePipeline:
         self.lon: float | None = None
         self.inside_fence: dict[int, bool] = {}
         self.last_sample = 0.0
+        self.labeling: dict | None = None  # active labelled-clip recording (dashboard "Model training" page)
         self.task = asyncio.create_task(self._loop())
 
     # ---------- inputs from the phone ----------
@@ -119,6 +124,8 @@ class DevicePipeline:
                 "jpeg": base64.b64encode(jpeg).decode(), "width": w, "height": h,
                 "detections": [d.to_msg(w, h) for d in dets],
                 "recording": self.recorder.active,
+                "labeling": self.labeling_status(),
+                "models": {"action": self.actions.model_version, "interaction": self.interactions.version or 0},
                 "latency_ms": round((time.time() - ts) * 1000),
             }, self.device_id)
             if events:
@@ -149,10 +156,52 @@ class DevicePipeline:
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
             if d.action not in ("standing", "walking", "unknown"):
-                events.append(DetectedEvent("action", d.action, d.conf, d.track_id, d.person_id))
+                events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
         events += self.anomalies(dets, now)
+        for ev in events:  # keep the person's keypoint window so the label can be reviewed and learned from
+            if ev.window is None and ev.track_id is not None and ev.category in ("action", "anomaly"):
+                ev.window, ev.task = self.actions.window(ev.track_id), "action"
+        self._label_step(dets, now)
         return dets, events, (w, h)
+
+    # ---------- labelled clip recording (training data) ----------
+    def start_labeling(self, task: str, label: str, seconds: float, delay: float, user_id: int | None) -> dict:
+        now = time.time()
+        self.labeling = {"task": task, "label": label, "start": now + delay, "end": now + delay + seconds,
+                         "group": f"rec:{self.device_id}:{int(now)}", "count": 0, "last": 0.0, "user_id": user_id,
+                         "done": False}
+        return self.labeling_status()
+
+    def labeling_status(self) -> dict | None:
+        L = self.labeling
+        if not L:
+            return None
+        now = time.time()
+        state = "done" if L["done"] else "countdown" if now < L["start"] else "recording"
+        return {"task": L["task"], "label": L["label"], "state": state, "count": L["count"],
+                "remaining": round(max(0.0, (L["start"] if state == "countdown" else L["end"]) - now), 1)}
+
+    def _label_step(self, dets: list[Detection], now: float) -> None:
+        L = self.labeling
+        if not L or L["done"] or now < L["start"]:
+            return
+        if now > L["end"]:
+            L["done"] = True
+            return
+        if now - L["last"] < 0.5 or not dets:
+            return
+        people = sorted(dets, key=lambda d: d.height, reverse=True)  # the main subject(s) = largest in frame
+        if L["task"] == "action":
+            win = self.actions.window(people[0].track_id, since=L["start"])
+        elif len(people) >= 2:
+            win = self.actions.pair_window(people[0].track_id, people[1].track_id, since=L["start"])
+        else:
+            win = None
+        if win is not None and duration(win) >= 1.0:
+            add_sample(L["task"], win, L["label"], "recorded", L["group"], device_id=self.device_id, user_id=L["user_id"])
+            L["count"] += 1
+            L["last"] = now
 
     def close(self) -> None:
         self.task.cancel()

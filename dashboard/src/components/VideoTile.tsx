@@ -25,7 +25,7 @@ export default function VideoTile({ deviceId, name }: { deviceId: number; name: 
         const [x1, y1, x2, y2] = [d.bbox[0] * f.width, d.bbox[1] * f.height, d.bbox[2] * f.width, d.bbox[3] * f.height];
         const color = d.person_id ? "#f59e0b" : ALERT_ACTIONS.has(d.action) ? "#ef4444" : "#22c55e";
         ctx.strokeStyle = color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-        const label = `#${d.track_id} ${d.action}${d.person_name ? " · " + d.person_name : ""}`;
+        const label = `#${d.track_id} ${d.action}${d.action_conf != null ? ` ${Math.round(d.action_conf * 100)}%` : ""}${d.person_name ? " · " + d.person_name : ""}`;
         ctx.fillStyle = color; ctx.fillRect(x1, y1 - 18, ctx.measureText(label).width + 8, 18);
         ctx.fillStyle = "#000"; ctx.fillText(label, x1 + 4, y1 - 4);
         if (d.keypoints) {

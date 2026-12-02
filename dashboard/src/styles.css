@@ -49,3 +49,10 @@ code { font-size: 12px; color: #93c5fd; word-break: break-all; }
 .map-page { height: 100vh; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .person { display: flex; flex-direction: column; gap: 4px; } .person img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+button.secondary { background: #1e293b; }
+button:disabled { opacity: 0.5; cursor: default; }
+tr.warn td:first-child { color: #fbbf24; }
+.chip { background: #1e293b; border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+.ok-text { color: #4ade80; }
+.feedback { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; padding: 8px; border: 1px dashed var(--line); border-radius: 8px; }
+.recorder { display: flex; flex-direction: column; gap: 8px; }

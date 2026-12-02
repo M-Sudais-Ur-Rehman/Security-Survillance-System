@@ -10,6 +10,7 @@ import MapPage from "./pages/MapPage";
 import PersonsPage from "./pages/PersonsPage";
 import RecordingsPage from "./pages/RecordingsPage";
 import RulesPage from "./pages/RulesPage";
+import TrainingPage from "./pages/TrainingPage";
 import UsersPage from "./pages/UsersPage";
 
 export default function App() {
@@ -31,6 +32,7 @@ export default function App() {
           <Route path="/recordings" element={<RecordingsPage />} />
           <Route path="/persons" element={<PersonsPage />} />
           <Route path="/rules" element={<RulesPage />} />
+          <Route path="/training" element={<TrainingPage />} />
           <Route path="/devices" element={<DevicesPage />} />
           {user.role === "admin" && <Route path="/users" element={<UsersPage />} />}
           <Route path="*" element={<Navigate to="/" />} />

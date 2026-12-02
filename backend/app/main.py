@@ -3,6 +3,7 @@
 Run (from backend/):
   uvicorn app.main:app --host 0.0.0.0 --port 8000 --ssl-keyfile ../certs/key.pem --ssl-certfile ../certs/cert.pem
 """
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .api import auth, devices, events, persons, recordings
+from .api import actions, auth, devices, events, persons, recordings
 from .config import settings
 from .db import Base, SessionLocal, engine
 from .models import User
@@ -39,23 +40,28 @@ async def lifespan(_: FastAPI):
             log.warning("Created first admin user '%s'. Change the password!", settings.admin_username)
     n = persons.reload_gallery()
     log.info("Face gallery loaded: %d embeddings", n)
+    from .ml.learning.trainer import auto_retrain_loop
+    retrain_task = asyncio.create_task(auto_retrain_loop())
     yield
+    retrain_task.cancel()
 
 
 app = FastAPI(title="Security Surveillance System", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, devices.router, events.router, persons.router, recordings.router, sensor.router, dashboard.router):
+for r in (actions.router, auth.router, devices.router, events.router, persons.router, recordings.router, sensor.router, dashboard.router):
     app.include_router(r)
 
 
 @app.get("/api/health")
 def health():
     from .ml.face import get_face_recognizer
-    from .ml.pose_tracker import YOLO
+    from .ml.learning.registry import TASKS, get_registry
+    from .ml.pose_tracker import YOLO, describe_backend
     return {"ok": True, "ml_enabled": settings.ml_enabled, "yolo_installed": YOLO is not None,
-            "face_models": get_face_recognizer().available}
+            "pose": describe_backend(), "face_models": get_face_recognizer().available,
+            "active_models": {t: get_registry(t).active_version() for t in TASKS}}
 
 
 # Phone sensor page (same origin as the WebSocket, so one certificate covers both)

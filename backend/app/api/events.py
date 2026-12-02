@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api", tags=["events"])
 def search_events(device_id: int | None = None, category: str | None = None, type: str | None = None,
                   person_id: int | None = None, alert: bool | None = None, unacknowledged: bool = False,
                   since: datetime | None = None, until: datetime | None = None, limit: int = 200,
+                  reviewable: bool = False,
                   db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     q = select(Event)
     if device_id is not None:
@@ -32,6 +33,8 @@ def search_events(device_id: int | None = None, category: str | None = None, typ
         q = q.where(Event.alert.is_(alert))
     if unacknowledged:
         q = q.where(Event.acknowledged_at.is_(None))
+    if reviewable:  # has a keypoint window that no operator has confirmed / corrected yet
+        q = q.where(Event.data["window_file"].as_string().is_not(None), Event.data["feedback"].as_string().is_(None))
     if since:
         q = q.where(Event.ts >= since)
     if until:

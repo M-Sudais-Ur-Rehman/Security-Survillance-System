@@ -5,7 +5,7 @@ import { useLive } from "../lib/live";
 
 const links = [
   ["/", "Live"], ["/map", "Map"], ["/alerts", "Alerts & Events"], ["/recordings", "Recordings"],
-  ["/persons", "Persons"], ["/rules", "Rules & Zones"], ["/devices", "Devices"],
+  ["/persons", "Persons"], ["/rules", "Rules & Zones"], ["/training", "Model training"], ["/devices", "Devices"],
 ];
 
 export default function Layout({ children }: { children: ReactNode }) {

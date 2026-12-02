@@ -14,6 +14,7 @@ class Detection:
     conf: float
     keypoints: np.ndarray | None = None  # (17, 3) x, y, visibility
     action: str = "unknown"
+    action_conf: float | None = None  # probability from the learned model (None = rule-based)
     person_id: int | None = None
     person_name: str | None = None
     face_score: float | None = None
@@ -35,6 +36,7 @@ class Detection:
             "bbox": [round(x1 / w, 4), round(y1 / h, 4), round(x2 / w, 4), round(y2 / h, 4)],
             "conf": round(self.conf, 3),
             "action": self.action,
+            "action_conf": None if self.action_conf is None else round(self.action_conf, 2),
             "person_id": self.person_id,
             "person_name": self.person_name,
         }
@@ -52,6 +54,9 @@ class DetectedEvent:
     track_id: int | None = None
     person_id: int | None = None
     data: dict = field(default_factory=dict)
+    # keypoint window (learning/windows.py) kept with the event so an operator can confirm/correct it
+    window: dict | None = field(default=None, repr=False)
+    task: str | None = None  # "action" | "interaction": which label set the window belongs to
 
     @property
     def dedupe_key(self) -> str:

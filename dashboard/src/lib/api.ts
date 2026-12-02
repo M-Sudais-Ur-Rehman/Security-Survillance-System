@@ -10,6 +10,18 @@ export interface EventRow {
 export interface Recording { id: number; device_id: number; started_at: string; ended_at: string | null; trigger: string; frames: number }
 export interface Person { id: number; name: string; category: string; notes: string; face_count: number }
 export interface Rule { id: number; name: string; kind: string; target: string; device_id: number | null; severity: string; record_clip: boolean; enabled: boolean }
+export type Task = "action" | "interaction";
+export interface Feedback { correct: boolean; label: string; by: string; at: string; sample_id: number }
+export interface EvalMetrics { n: number; accuracy: number | null; macro_f1: number | null; per_class: Record<string, number>; confusions: { true: string; pred: string; n: number }[] }
+export interface ModelVersion {
+  version: number; arch: string; created_at: string; promoted: boolean; decision: string; reason: string; trained_by: string | null;
+  n_train: number; n_pseudo: number; train_counts: Record<string, number>; classes: string[]; holdout: EvalMetrics;
+  compared_to: { version: number; holdout: EvalMetrics }; candidates: { arch: string; holdout: EvalMetrics }[];
+  train_info: { device?: string; seconds?: number; epochs?: number };
+}
+export interface ModelsInfo { active: number; versions: ModelVersion[]; history: { ts: string; from: number; to: number; by: string | null; reason: string }[] }
+export interface TrainingStatus { state: "idle" | "running"; step?: string; last_result?: { ok: boolean; message: string; version?: number; promoted?: boolean }; new_labels: number; auto_retrain_after: number }
+export type DatasetStats = Record<string, Record<string, number>>;
 export interface Geofence { id: number; name: string; polygon: [number, number][]; mode: string }
 
 export const getToken = () => localStorage.getItem("token");
