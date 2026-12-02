@@ -1,23 +1,60 @@
+"""Cameras / sensor nodes: phones (push) and USB / RTSP / HTTP / file cameras (pulled by the server)."""
+import asyncio
+import base64
+import io
 import secrets
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..camera.netinfo import phone_base_url, server_info
+from ..camera.sources import parse_source, probe_usb, redact, test_source
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import Device, SensorSample, User
-from ..schemas import DeviceCreate, DeviceOut
+from ..schemas import DeviceCreate, DeviceOut, DeviceUpdate, SourceTest, StreamConfigIn
 from ..services.pipeline import manager
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
+info_router = APIRouter(tags=["devices"])
+KINDS = {"phone", "usb", "rtsp", "http", "file"}
 
 
 def _out(d: Device) -> DeviceOut:
     out = DeviceOut.model_validate(d)
+    out.kind = d.kind or "phone"
+    out.source = redact(d.source) if d.source else None
+    p = manager.pipelines.get(d.id)
     out.online = d.id in manager.online_ids()
+    out.state = p.stats.state() if p else "offline"
     return out
+
+
+def _validate_source(kind: str, source: str | None) -> None:
+    if kind not in KINDS:
+        raise HTTPException(400, f"kind must be one of {sorted(KINDS)}")
+    if kind == "phone":
+        return
+    if not source:
+        raise HTTPException(400, "source is required for USB / RTSP / HTTP / file cameras")
+    try:
+        parse_source(source, kind)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@info_router.get("/api/server-info")
+def get_server_info(request: Request, _: User = Depends(get_current_user)):
+    """LAN address phones should use (the dashboard may be open on localhost)."""
+    return server_info(request.headers.get("host"))
+
+
+@info_router.get("/api/cameras/health")
+def cameras_health(_: User = Depends(get_current_user)):
+    return manager.health()
 
 
 @router.get("", response_model=list[DeviceOut])
@@ -26,16 +63,45 @@ def list_devices(db: Session = Depends(get_db), _: User = Depends(get_current_us
 
 
 @router.post("", response_model=DeviceOut)
-def create_device(body: DeviceCreate, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
-    """Register a phone. Open https://<laptop-ip>:8000/sensor/?token=<token> on the phone."""
-    d = Device(name=body.name, token=secrets.token_urlsafe(16))
+async def create_device(body: DeviceCreate, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
+    """Register a camera. Phones: open the sensor link (or scan the QR code) on the phone.
+    Other kinds start streaming immediately."""
+    _validate_source(body.kind, body.source)
+    d = Device(name=body.name, token=secrets.token_urlsafe(16), kind=body.kind,
+               source=body.source if body.kind != "phone" else None, enabled=body.enabled)
     db.add(d)
     db.commit()
+    if d.kind != "phone" and d.enabled:
+        manager.start_pulled(d)
+    return _out(d)
+
+
+@router.patch("/{device_id}", response_model=DeviceOut)
+async def update_device(device_id: int, body: DeviceUpdate, db: Session = Depends(get_db),
+                  _: User = Depends(require_role("admin"))):
+    d = db.get(Device, device_id)
+    if not d:
+        raise HTTPException(404)
+    if body.name is not None:
+        d.name = body.name
+    if body.source is not None and d.kind != "phone":
+        _validate_source(d.kind, body.source)
+        d.source = body.source
+    if body.enabled is not None:
+        d.enabled = body.enabled
+    db.commit()
+    if d.kind != "phone":
+        if d.enabled:
+            manager.start_pulled(d)
+        else:
+            manager.remove(d.id)
+    elif not d.enabled:
+        manager.remove(d.id)
     return _out(d)
 
 
 @router.delete("/{device_id}")
-def delete_device(device_id: int, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
+async def delete_device(device_id: int, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
     d = db.get(Device, device_id)
     if not d:
         raise HTTPException(404)
@@ -43,6 +109,98 @@ def delete_device(device_id: int, db: Session = Depends(get_db), _: User = Depen
     db.delete(d)
     db.commit()
     return {"ok": True}
+
+
+@router.post("/{device_id}/restart")
+async def restart_device(device_id: int, db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
+    """Reopen a pulled camera, or ask a phone to restart its camera."""
+    d = db.get(Device, device_id)
+    if not d:
+        raise HTTPException(404)
+    p = manager.pipelines.get(device_id)
+    if d.kind != "phone":
+        if p and p.source:
+            p.source.restart()
+        else:
+            manager.start_pulled(d)
+    elif p and p.conn:
+        await p.send_phone({"type": "restart_camera"})
+    else:
+        raise HTTPException(409, "phone is not connected")
+    return {"ok": True}
+
+
+@router.post("/{device_id}/stream-config")
+async def stream_config(device_id: int, body: StreamConfigIn, _: User = Depends(require_role("operator"))):
+    """Pin phone stream settings (fps / width / JPEG quality) or return to automatic adaptation."""
+    p = manager.pipelines.get(device_id)
+    if not p or not p.adaptive:
+        raise HTTPException(409, "phone is not connected")
+    if body.auto:
+        p.adaptive.unpin()
+        msg = p.adaptive.cfg.to_msg()
+    else:
+        msg = p.adaptive.pin(body.fps, body.width, body.quality)
+    await p.send_phone(msg)
+    return msg
+
+
+@router.get("/{device_id}/health")
+def device_health(device_id: int, _: User = Depends(get_current_user)):
+    p = manager.pipelines.get(device_id)
+    if not p:
+        return {"device_id": device_id, "state": "offline"}
+    return p.stats.snapshot() | {"timings_ms": {k: round(v) for k, v in p.timings.items()}, "hello": p.hello}
+
+
+@router.get("/{device_id}/snapshot.jpg")
+def snapshot(device_id: int, _: User = Depends(get_current_user)):
+    p = manager.pipelines.get(device_id)
+    if not p or not p.latest:
+        raise HTTPException(404, "no frame yet")
+    return Response(p.latest.jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{device_id}/link")
+def phone_link(device_id: int, request: Request, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
+    d = db.get(Device, device_id)
+    if not d:
+        raise HTTPException(404)
+    return {"url": f"{phone_base_url(request.headers.get('host'))}/sensor/?token={d.token}"}
+
+
+@router.get("/{device_id}/qr.svg")
+def phone_qr(device_id: int, request: Request, db: Session = Depends(get_db), _: User = Depends(require_role("admin"))):
+    """QR code of the phone link: scan it with the phone camera to pair."""
+    d = db.get(Device, device_id)
+    if not d:
+        raise HTTPException(404)
+    try:
+        import qrcode
+        import qrcode.image.svg
+    except ImportError:
+        raise HTTPException(501, "pip install qrcode")
+    url = f"{phone_base_url(request.headers.get('host'))}/sensor/?token={d.token}"
+    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(buf.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/test-source")
+async def test_camera_source(body: SourceTest, _: User = Depends(require_role("admin"))):
+    """Try a USB index / RTSP / HTTP URL / file before saving it: returns resolution and a preview."""
+    res = await asyncio.to_thread(test_source, body.source, body.kind)
+    jpeg = res.pop("jpeg", None)
+    if jpeg:
+        res["preview"] = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+    return res
+
+
+@router.get("/probe-usb")
+async def probe_usb_cameras(_: User = Depends(require_role("admin"))):
+    """USB webcams attached to the server (indexes that open and deliver a frame)."""
+    return await asyncio.to_thread(probe_usb)
 
 
 @router.get("/{device_id}/track")

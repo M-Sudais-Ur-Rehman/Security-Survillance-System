@@ -17,6 +17,9 @@ class Detection:
     person_id: int | None = None
     person_name: str | None = None
     face_score: float | None = None
+    source: str = "body"  # body = YOLO person box | face = face-only track (close-up, body out of frame)
+    face_bbox: tuple[float, float, float, float] | None = None
+    face_quality: float | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -37,7 +40,14 @@ class Detection:
             "action": self.action,
             "person_id": self.person_id,
             "person_name": self.person_name,
+            "source": self.source,
         }
+        if self.face_score is not None:
+            msg["face_score"] = round(self.face_score, 3)
+        if self.face_bbox is not None:
+            fx1, fy1, fx2, fy2 = self.face_bbox
+            msg["face_bbox"] = [round(fx1 / w, 4), round(fy1 / h, 4), round(fx2 / w, 4), round(fy2 / h, 4)]
+            msg["face_quality"] = None if self.face_quality is None else round(self.face_quality, 2)
         if self.keypoints is not None:
             msg["keypoints"] = [[round(float(x) / w, 4), round(float(y) / h, 4), round(float(v), 2)] for x, y, v in self.keypoints]
         return msg

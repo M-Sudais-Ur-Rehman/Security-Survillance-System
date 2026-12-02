@@ -1,31 +1,43 @@
-"""Per-device live processing.
+"""Per-camera live processing.
 
-The sensor WebSocket hands frames/IMU/GPS to DevicePipeline. Frames go into a 1-slot
-"latest frame" mailbox (old frames are dropped, so a slow model never builds lag), and a
-background task analyses at most PROCESS_FPS frames per second in a worker thread:
+Frames arrive from a phone (sensor WebSocket) or from a pulled source (USB / RTSP / HTTP / file,
+see app/camera/sources.py) and go through DevicePipeline.on_frame():
 
-  frame -> PoseTracker (YOLO-pose + ByteTrack) -> ActionRecognizer -> FaceRecognizer (every N frames per track)
-        -> InteractionDetector + AnomalyDetector -> EventService (alerts, DB, clips) -> DashboardHub
+  every frame  -> recorder ring buffer / active clip      (full frame rate, nothing dropped)
+               -> live view to dashboards (<= LIVE_FPS)  (carries the newest detections)
+               -> 1-slot "latest frame" mailbox           (older unanalysed frames are dropped,
+                                                           so a slow model never builds lag)
+  analysis loop (<= PROCESS_FPS, in a worker thread):
+     decode -> quality metrics + low-light enhancement -> PoseTracker (YOLO11-pose + BoT-SORT)
+     -> ActionRecognizer -> FaceStage (whole-frame faces, quality gate, identity voting)
+     -> InteractionDetector + AnomalyDetector -> frame hooks -> EventService -> DashboardHub
+  health loop (1 Hz): camera_health broadcast, adaptive phone quality, stall detection.
+
+Pipelines outlive short disconnects (STREAM_GRACE_SECONDS) so tracker state, identities and an
+active recording survive a phone switching Wi-Fi or reloading the page.
 """
+from __future__ import annotations
+
 import asyncio
 import base64
 import logging
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import cv2
 import numpy as np
 from sqlalchemy import select
 
+from ..camera.adaptive import AdaptiveController
+from ..camera.enhance import LowLightEnhancer, measure
+from ..camera.sources import CaptureSource
+from ..camera.stats import StreamStats
 from ..config import settings
 from ..db import SessionLocal
-from ..ml.actions import ActionRecognizer
-from ..ml.anomaly import AnomalyDetector
-from ..ml.face import get_face_recognizer
 from ..ml.geofence import point_in_polygon
 from ..ml.imu import IMUAnalyzer
-from ..ml.interaction import InteractionDetector
-from ..ml.pose_tracker import PoseTracker
 from ..ml.types import DetectedEvent, Detection
 from ..models import Device, Geofence, SensorSample
 from .events import get_event_service
@@ -33,35 +45,126 @@ from .hub import hub
 from .recorder import DeviceRecorder
 
 log = logging.getLogger(__name__)
-FACE_EVERY_N = 5  # re-run face recognition on an unidentified track every N processed frames
+
+# Per-frame hooks: called after analysis with (device_id, detections, events, now). Other modules
+# (e.g. sensor fusion) register here instead of editing the pipeline.
+FrameHook = Callable[[int, list[Detection], list[DetectedEvent], float], None]
+frame_hooks: list[FrameHook] = []
+
+# Shared across cameras: limits concurrent model runs. asyncio.Semaphore wakes waiters in FIFO
+# order, so cameras take turns fairly instead of all fighting for the same CPU cores at once.
+_inference_slots: asyncio.Semaphore | None = None
+
+
+def inference_slots() -> asyncio.Semaphore:
+    global _inference_slots
+    if _inference_slots is None:
+        _inference_slots = asyncio.Semaphore(max(1, settings.inference_slots))
+    return _inference_slots
+
+
+@dataclass
+class FrameItem:
+    jpeg: bytes
+    t_recv: float                 # server clock, s
+    t_capture_ms: float | None    # phone clock, ms (phones) ; None for pulled sources
+    seq: int | None = None
+    img: np.ndarray | None = None  # already-decoded frame (pulled sources)
+    claimed: bool = False
 
 
 class DevicePipeline:
-    def __init__(self, device_id: int, name: str) -> None:
+    def __init__(self, device_id: int, name: str, kind: str = "phone") -> None:
         self.device_id = device_id
         self.name = name
-        self.pose = PoseTracker()
-        self.actions = ActionRecognizer()
-        self.interactions = InteractionDetector()
-        self.anomalies = AnomalyDetector()
+        self.kind = kind
+        target = settings.phone_max_fps if kind == "phone" else min(settings.live_fps, 15.0)
+        self.stats = StreamStats(device_id, kind, target_fps=min(target, 8.0) if kind == "phone" else target)
+        self.adaptive = AdaptiveController(max_fps=settings.phone_max_fps, max_width=settings.phone_max_width) \
+            if kind == "phone" else None
+        self.enhancer = LowLightEnhancer(settings.low_light_threshold, settings.low_light_threshold + 15,
+                                         settings.low_light_enhance)
         self.imu = IMUAnalyzer()
         self.recorder = DeviceRecorder(device_id)
-        self.faces = get_face_recognizer()
-        self.identities: dict[int, tuple[int, str, float]] = {}
-        self.face_counter: dict[int, int] = {}
-        self.latest: tuple[bytes, float] | None = None
+        self.latest: FrameItem | None = None
         self.frame_event = asyncio.Event()
         self.lat: float | None = None
         self.lon: float | None = None
         self.inside_fence: dict[int, bool] = {}
         self.last_sample = 0.0
-        self.task = asyncio.create_task(self._loop())
+        self.last_dets: list[dict] = []
+        self.last_det_ts = 0.0
+        self.next_live = 0.0
+        self.conn = None                 # active phone WebSocket
+        self.hello: dict = {}            # last hello message from the phone (camera info, user agent)
+        self.source: CaptureSource | None = None
+        self.close_handle: asyncio.TimerHandle | None = None
+        self.timings: dict[str, float] = {}
+        # ML components are created lazily on the first frame (wearable-only phones never load YOLO)
+        self._ml_ready = False
+        self._ml_loading: asyncio.Task | None = None
+        self.pose = self.actions = self.interactions = self.anomalies = self.faces = None
+        self.loop = asyncio.get_running_loop()
+        self.tasks = [asyncio.create_task(self._analysis_loop()), asyncio.create_task(self._health_loop())]
 
-    # ---------- inputs from the phone ----------
-    def on_frame(self, jpeg: bytes) -> None:
-        self.latest = (jpeg, time.time())
-        self.recorder.submit(jpeg)  # every frame goes to the recorder ring buffer / active clip
+    # ---------- ML (lazy) ----------
+    def _init_ml(self) -> None:
+        from ..ml.actions import ActionRecognizer
+        from ..ml.anomaly import AnomalyDetector
+        from ..ml.face_stage import FaceStage
+        from ..ml.interaction import InteractionDetector
+        from ..ml.pose_tracker import PoseTracker
+        self.pose = PoseTracker()
+        self.actions = ActionRecognizer()
+        self.interactions = InteractionDetector()
+        self.anomalies = AnomalyDetector()
+        self.faces = FaceStage()
+        self._ml_ready = True
+
+    # ---------- inputs ----------
+    def on_frame(self, jpeg: bytes, t_capture_ms: float | None = None, seq: int | None = None,
+                 img: np.ndarray | None = None) -> None:
+        now = time.time()
+        self.stats.on_frame(len(jpeg), t_capture_ms, now)
+        if self.latest is not None and not self.latest.claimed:
+            self.stats.on_dropped()  # previous frame was never analysed (model slower than camera)
+        item = FrameItem(jpeg, now, t_capture_ms, seq, img)
+        if img is not None:
+            self.stats.height, self.stats.width = img.shape[:2]
+        elif not self.stats.width:
+            size = jpeg_size(jpeg)
+            if size:
+                self.stats.width, self.stats.height = size
+        self.latest = item
+        self.recorder.submit(jpeg)
+        if now >= self.next_live:
+            self.next_live = now + 1.0 / max(settings.live_fps, 1.0)
+            self._publish_frame(item, self.last_dets, live=True)
         self.frame_event.set()
+
+    def on_frame_threadsafe(self, img: np.ndarray, jpeg: bytes, t_capture: float) -> None:
+        """Called by CaptureSource reader threads."""
+        self.loop.call_soon_threadsafe(self.on_frame, jpeg, None, None, img)
+
+    def on_source_status(self, status: str, error: str | None) -> None:
+        def apply() -> None:
+            if status == "connected":
+                self.stats.on_connect()
+            else:
+                self.stats.on_disconnect(error)
+            hub.publish({"type": "device_status", "device_id": self.device_id, "name": self.name,
+                         "online": status == "connected", "error": error})
+        self.loop.call_soon_threadsafe(apply)
+
+    def _publish_frame(self, item: FrameItem, dets: list[dict], live: bool) -> None:
+        h, w = self.stats.height, self.stats.width
+        hub.publish({
+            "type": "frame", "device_id": self.device_id, "ts": item.t_recv, "seq": item.seq,
+            "jpeg": base64.b64encode(item.jpeg).decode(), "width": w, "height": h,
+            "detections": dets, "det_age_ms": round((time.time() - self.last_det_ts) * 1000) if live and self.last_det_ts else 0,
+            "recording": self.recorder.active,
+            "latency_ms": round(self.stats.latency_ms or 0),
+        }, self.device_id)
 
     async def on_gps(self, msg: dict) -> None:
         self.lat, self.lon = msg["lat"], msg["lon"]
@@ -79,7 +182,7 @@ class DevicePipeline:
             if was is not None and was != inside and inside == (f.mode == "inside"):
                 events.append(DetectedEvent("geofence", "breach", 1.0, data={"geofence": f.name, "inside": inside}))
         if events:
-            jpeg = self.latest[0] if self.latest else None
+            jpeg = self.latest.jpeg if self.latest else None
             await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
 
     async def on_imu(self, msg: dict) -> None:
@@ -88,7 +191,7 @@ class DevicePipeline:
         await hub.broadcast({"type": "imu", "device_id": self.device_id, "acc": round(acc, 2),
                              "gyro": round(gyro, 1), "state": self.imu.state}, self.device_id)
         if events:
-            jpeg = self.latest[0] if self.latest else None
+            jpeg = self.latest.jpeg if self.latest else None
             await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
         now = time.time()
         if now - self.last_sample >= 1.0:  # 1 Hz history for map trail and charts
@@ -99,65 +202,157 @@ class DevicePipeline:
                 db.commit()
 
     # ---------- processing ----------
-    async def _loop(self) -> None:
-        period = 1.0 / settings.process_fps
+    async def _analysis_loop(self) -> None:
+        period = 1.0 / max(settings.process_fps, 0.1)
         while True:
             await self.frame_event.wait()
             self.frame_event.clear()
-            if not self.latest:
+            item = self.latest
+            if item is None or item.claimed:
                 continue
-            jpeg, ts = self.latest
-            t0 = time.time()
-            try:
-                dets, events, size = await asyncio.to_thread(self._analyze, jpeg)
-            except Exception:
-                log.exception("analysis failed on device %s", self.device_id)
+            item.claimed = True  # claimed for analysis (a newer frame replacing it counts as a drop)
+            if not self._ml_ready and settings.ml_enabled:
+                if self._ml_loading is None:
+                    self._ml_loading = asyncio.create_task(asyncio.to_thread(self._init_ml))
+                if not self._ml_loading.done():
+                    await self._update_size_only(item)
+                    continue
+                if self._ml_loading.exception():
+                    log.error("ML init failed on device %s: %s", self.device_id, self._ml_loading.exception())
+                    self._ml_loading = None
+                    await asyncio.sleep(5)
+                    continue
+            async with inference_slots():
+                item = self.latest if self.latest is not None else item  # take the newest frame after waiting
+                item.claimed = True
+                t0 = time.time()
+                try:
+                    dets, events, size = await asyncio.to_thread(self._analyze, item)
+                except Exception:
+                    log.exception("analysis failed on device %s", self.device_id)
+                    self.stats.decode_errors += 1
+                    dets = None
+            if dets is None:
+                await asyncio.sleep(0.2)
                 continue
+            infer = time.time() - t0
             w, h = size
-            await hub.broadcast({
-                "type": "frame", "device_id": self.device_id, "ts": ts,
-                "jpeg": base64.b64encode(jpeg).decode(), "width": w, "height": h,
-                "detections": [d.to_msg(w, h) for d in dets],
-                "recording": self.recorder.active,
-                "latency_ms": round((time.time() - ts) * 1000),
-            }, self.device_id)
+            self.stats.on_processed(infer, item.t_recv, item.t_capture_ms)
+            self.last_dets = [d.to_msg(w, h) for d in dets]
+            self.last_det_ts = time.time()
+            if self.latest is item:  # nothing newer arrived: show this frame with its exact detections
+                self._publish_frame(item, self.last_dets, live=False)
+            for hook in frame_hooks:
+                try:
+                    hook(self.device_id, dets, events, time.time())
+                except Exception:
+                    log.exception("frame hook failed")
             if events:
-                await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
+                await get_event_service().handle(self.device_id, events, item.jpeg, self.recorder, self.lat, self.lon)
             await asyncio.sleep(max(0.0, period - (time.time() - t0)))
 
-    def _analyze(self, jpeg: bytes) -> tuple[list[Detection], list[DetectedEvent], tuple[int, int]]:
-        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    async def _update_size_only(self, item: FrameItem) -> None:
+        img = item.img if item.img is not None else await asyncio.to_thread(_decode, item.jpeg)
+        if img is not None:
+            self.stats.height, self.stats.width = img.shape[:2]
+
+    def _analyze(self, item: FrameItem) -> tuple[list[Detection], list[DetectedEvent], tuple[int, int]]:
+        img = item.img if item.img is not None else _decode(item.jpeg)
+        if img is None:
+            raise ValueError("undecodable JPEG")
         h, w = img.shape[:2]
+        self.stats.height, self.stats.width = h, w
         now = time.time()
-        dets = self.pose(img)
+        brightness, sharpness = measure(img)
+        det_img, enhanced = self.enhancer(img, brightness)
+        self.stats.on_quality(brightness, sharpness, self.enhancer.active, enhanced)
+        if not settings.ml_enabled or self.pose is None:
+            return [], [], (w, h)
+        t = time.time()
+        dets = self.pose(det_img)
+        self.timings["pose_ms"] = (time.time() - t) * 1000
         self.actions(dets, now)
         events: list[DetectedEvent] = []
-
-        for d in dets:  # specific-person detection
-            ident = self.identities.get(d.track_id)
-            if ident is None and self.faces.available:
-                n = self.face_counter.get(d.track_id, 0)
-                self.face_counter[d.track_id] = n + 1
-                if n % FACE_EVERY_N == 0:
-                    ident = self.faces.identify(img, d.bbox)
-                    if ident:
-                        self.identities[d.track_id] = ident
-                        events.append(DetectedEvent("person", "face_match", ident[2], d.track_id, ident[0],
-                                                    {"name": ident[1]}))
-            if ident:
-                d.person_id, d.person_name, d.face_score = ident
+        face_only, face_events = self.faces(det_img, dets, now)
+        self.timings.update(self.faces.timings)
+        events += face_events
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
             if d.action not in ("standing", "walking", "unknown"):
                 events.append(DetectedEvent("action", d.action, d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
         events += self.anomalies(dets, now)
-        return dets, events, (w, h)
+        return dets + face_only, events, (w, h)
+
+    # ---------- health / adaptation ----------
+    async def _health_loop(self) -> None:
+        tick = 0
+        while True:
+            await asyncio.sleep(1.0)
+            tick += 1
+            snap = self.stats.snapshot()
+            snap["timings_ms"] = {k: round(v) for k, v in self.timings.items()}
+            snap["name"] = self.name
+            snap["recording"] = self.recorder.active
+            if self.adaptive:
+                snap["stream_config"] = self.adaptive.cfg.to_msg()
+            hub.publish(snap, self.device_id)
+            if self.adaptive and self.conn is not None and tick % int(AdaptiveController.ADJUST_EVERY) == 0:
+                msg = self.adaptive.update(net_latency_ms=self.stats._net.value, rtt_ms=self.stats.rtt_ms,
+                                           fps_in=self.stats.fps_in, fps_proc=self.stats.fps_proc,
+                                           inflight_lag=self.phone_lag, infer_ms=self.stats.infer_ms)
+                if msg:
+                    self.stats.target_fps = msg["fps"]
+                    await self.send_phone(msg)
+
+    phone_lag: float = 0.0  # fraction of time the phone was blocked on flow control (from its ping stats)
+
+    async def send_phone(self, msg: dict) -> None:
+        ws = self.conn
+        if ws is None:
+            return
+        try:
+            await ws.send_json(msg)
+        except Exception:
+            pass
+
+    # ---------- lifecycle ----------
+    def start_source(self, source: str, kind: str) -> None:
+        self.source = CaptureSource(source, self.on_frame_threadsafe, self.on_source_status, kind=kind,
+                                    max_fps=min(settings.live_fps, 15.0), max_width=settings.capture_max_width,
+                                    name=f"{self.device_id}:{self.name}")
+        self.source.start()
 
     def close(self) -> None:
-        self.task.cancel()
+        for t in self.tasks:
+            t.cancel()
+        if self.source:
+            self.source.stop()
         self.recorder.stop()
         self.recorder.executor.shutdown(wait=False)  # queued writes + close still run
+
+
+def jpeg_size(jpeg: bytes) -> tuple[int, int] | None:
+    """(width, height) from the JPEG SOF header without decoding."""
+    i, n = 2, len(jpeg)
+    while i + 9 < n:
+        if jpeg[i] != 0xFF:
+            i += 1
+            continue
+        marker = jpeg[i + 1]
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            h = int.from_bytes(jpeg[i + 5:i + 7], "big")
+            w = int.from_bytes(jpeg[i + 7:i + 9], "big")
+            return w, h
+        if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
+            i += 2
+            continue
+        i += 2 + int.from_bytes(jpeg[i + 2:i + 4], "big")
+    return None
+
+
+def _decode(jpeg: bytes) -> np.ndarray | None:
+    return cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
 
 
 class PipelineManager:
@@ -165,17 +360,54 @@ class PipelineManager:
         self.pipelines: dict[int, DevicePipeline] = {}
 
     def get_or_create(self, device: Device) -> DevicePipeline:
-        if device.id not in self.pipelines:
-            self.pipelines[device.id] = DevicePipeline(device.id, device.name)
-        return self.pipelines[device.id]
+        p = self.pipelines.get(device.id)
+        if p is None:
+            p = DevicePipeline(device.id, device.name, getattr(device, "kind", None) or "phone")
+            self.pipelines[device.id] = p
+        if p.close_handle:  # reconnected within the grace period
+            p.close_handle.cancel()
+            p.close_handle = None
+        return p
+
+    def release(self, device_id: int, grace: float | None = None) -> None:
+        """Phone disconnected: keep the pipeline for `grace` seconds in case it comes back."""
+        p = self.pipelines.get(device_id)
+        if not p:
+            return
+        grace = settings.stream_grace_seconds if grace is None else grace
+        if p.close_handle:
+            p.close_handle.cancel()
+        p.close_handle = asyncio.get_running_loop().call_later(grace, self.remove, device_id)
 
     def remove(self, device_id: int) -> None:
         p = self.pipelines.pop(device_id, None)
         if p:
+            if p.close_handle:
+                p.close_handle.cancel()
             p.close()
 
     def online_ids(self) -> set[int]:
-        return set(self.pipelines)
+        return {i for i, p in self.pipelines.items() if p.stats.connected}
+
+    def health(self) -> list[dict]:
+        return [p.stats.snapshot() | {"name": p.name, "timings_ms": {k: round(v) for k, v in p.timings.items()}}
+                for p in self.pipelines.values()]
+
+    async def start_pulled_sources(self) -> int:
+        """Open every enabled USB / RTSP / HTTP / file camera from the database."""
+        with SessionLocal() as db:
+            devices = list(db.scalars(select(Device).where(Device.kind != "phone", Device.enabled.is_(True))))
+        for d in devices:
+            self.start_pulled(d)
+        return len(devices)
+
+    def start_pulled(self, device: Device) -> DevicePipeline | None:
+        if not device.source:
+            return None
+        self.remove(device.id)
+        p = self.get_or_create(device)
+        p.start_source(device.source, device.kind)
+        return p
 
 
 manager = PipelineManager()
