@@ -1,18 +1,45 @@
 // Thin REST client. Token is stored in localStorage and sent as a Bearer header.
 export type Role = "admin" | "operator" | "viewer";
+export type Severity = "low" | "medium" | "high" | "critical";
+
 export interface User { id: number; username: string; role: Role; is_active: boolean }
-export interface Device { id: number; name: string; token: string; last_seen: string | null; last_lat: number | null; last_lon: number | null; online: boolean }
+export interface Device {
+  id: number; name: string; token: string; last_seen: string | null;
+  last_lat: number | null; last_lon: number | null; online: boolean;
+}
+export interface EventFeedback { correct: boolean; label: string | null; by?: string | number; at?: string; sample_id?: number }
 export interface EventRow {
-  id: number; ts: string; device_id: number | null; category: string; type: string; severity: string;
+  id: number; ts: string; device_id: number | null; category: string; type: string; severity: Severity | string;
   track_id: number | null; person_id: number | null; confidence: number | null; lat: number | null; lon: number | null;
-  data: Record<string, unknown>; snapshot_path: string | null; recording_id: number | null; alert: boolean; acknowledged_at: string | null;
+  data: Record<string, unknown> & { task?: string; window_file?: string; feedback?: EventFeedback; name?: string };
+  snapshot_path: string | null; recording_id: number | null; alert: boolean; acknowledged_at: string | null;
 }
 export interface Recording { id: number; device_id: number; started_at: string; ended_at: string | null; trigger: string; frames: number }
 export interface Person { id: number; name: string; category: string; notes: string; face_count: number }
 export interface Rule { id: number; name: string; kind: string; target: string; device_id: number | null; severity: string; record_clip: boolean; enabled: boolean }
-export interface Geofence { id: number; name: string; polygon: [number, number][]; mode: string }
+export interface Geofence { id: number; name: string; polygon: [number, number][]; mode: "inside" | "outside" | string }
+export interface TrackPoint { ts: string; lat: number | null; lon: number | null; acc: number | null; gyro: number | null; state: string | null }
+export interface SystemInfo { lan_ips: string[]; port: number; scheme: string; hostname: string; public_host?: string | null }
+export interface Health { ok: boolean; ml_enabled: boolean; yolo_installed: boolean; face_models: boolean }
+export interface Stats {
+  devices: number; events_today: number; alerts_today: number; unacknowledged: number;
+  recordings: number; persons: number; by_category: Record<string, number>; hourly: { hour: string; events: number; alerts: number }[];
+}
+
+// ---- action-learning API (action-learning thread) ----
+export type Task = "action" | "interaction";
+export type LabelSet = Record<Task, string[]>;
+export type DatasetStats = Record<string, { recorded: number; confirmed: number; corrected: number; imported: number; pseudo: number; holdout: number; total: number }>;
+export interface ModelVersion {
+  version: number; arch: string; created_at: string; promoted: boolean; decision?: string; n_train?: number;
+  holdout?: { macro_f1?: number; accuracy?: number; per_class?: Record<string, number>; confusions?: unknown };
+}
+export interface ModelsInfo { active: number; versions: ModelVersion[]; history?: unknown[] }
+export interface TrainingStatus { state: "idle" | "running"; step?: string; last_result?: Record<string, unknown> | null; new_labels?: number; auto_retrain_after?: number }
 
 export const getToken = () => localStorage.getItem("token");
+
+export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
 
 export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers = new Headers(opts.headers);
@@ -22,13 +49,23 @@ export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
     headers.set("Content-Type", "application/json");
   }
   const res = await fetch(path, { ...opts, headers });
-  if (res.status === 401) {
+  if (res.status === 401 && !path.endsWith("/login")) {
     localStorage.removeItem("token");
-    window.location.href = "/";
+    window.location.href = "/login";
   }
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || res.statusText);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const detail = typeof body.detail === "string" ? body.detail : Array.isArray(body.detail) ? body.detail.map((d: { msg: string }) => d.msg).join(", ") : res.statusText;
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+  }
+  if (res.status === 204) return undefined as T;
   return res.json();
 }
+
+export const post = <T>(path: string, body?: unknown) => api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+export const put = <T>(path: string, body: unknown) => api<T>(path, { method: "PUT", body: JSON.stringify(body) });
+export const patch = <T>(path: string, body: unknown) => api<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+export const del = <T = { ok: boolean }>(path: string) => api<T>(path, { method: "DELETE" });
 
 /** URL usable in <img>/<video> src (they can't send headers). */
 export const authUrl = (path: string) => `${path}${path.includes("?") ? "&" : "?"}token=${getToken()}`;
@@ -36,3 +73,13 @@ export const authUrl = (path: string) => `${path}${path.includes("?") ? "&" : "?
 /** SQLite returns naive UTC timestamps; make sure they're parsed as UTC. */
 export const parseTs = (s: string) => new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : s + "Z");
 export const fmtTs = (s: string) => parseTs(s).toLocaleString();
+export const fmtTime = (s: string) => parseTs(s).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+export function timeAgo(s: string | Date) {
+  const d = typeof s === "string" ? parseTs(s) : s;
+  const sec = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+  if (sec < 5) return "just now";
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+  return `${Math.floor(sec / 86400)}d ago`;
+}

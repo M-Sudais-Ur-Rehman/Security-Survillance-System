@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -8,8 +8,9 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import AlertRule, Event, Geofence, User
-from ..schemas import AlertRuleIn, AlertRuleOut, EventOut, GeofenceIn, GeofenceOut
+from ..schemas import AlertRuleIn, AlertRuleOut, AlertRulePatch, EventOut, GeofenceIn, GeofenceOut
 from ..services.events import get_event_service
+from ..services.hub import hub
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -40,12 +41,17 @@ def search_events(device_id: int | None = None, category: str | None = None, typ
 
 
 @router.post("/events/{event_id}/ack", response_model=EventOut)
-def acknowledge(event_id: int, db: Session = Depends(get_db), user: User = Depends(require_role("operator"))):
+def acknowledge(event_id: int, bg: BackgroundTasks, db: Session = Depends(get_db),
+                user: User = Depends(require_role("operator"))):
     ev = db.get(Event, event_id)
     if not ev:
         raise HTTPException(404)
-    ev.acknowledged_by, ev.acknowledged_at = user.id, datetime.now(timezone.utc)
-    db.commit()
+    if ev.acknowledged_at is None:
+        ev.acknowledged_by, ev.acknowledged_at = user.id, datetime.now(timezone.utc)
+        db.commit()
+        # Other operators' dashboards clear the alert too.
+        bg.add_task(hub.broadcast, {"type": "event_ack", "event_id": ev.id, "acknowledged_at": ev.acknowledged_at.isoformat(),
+                                    "by": user.username})
     return ev
 
 
@@ -67,6 +73,18 @@ def list_rules(db: Session = Depends(get_db), _: User = Depends(get_current_user
 def create_rule(body: AlertRuleIn, db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
     r = AlertRule(**body.model_dump())
     db.add(r)
+    db.commit()
+    get_event_service().reload_rules()
+    return r
+
+
+@router.patch("/rules/{rule_id}", response_model=AlertRuleOut)
+def update_rule(rule_id: int, body: AlertRulePatch, db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
+    r = db.get(AlertRule, rule_id)
+    if not r:
+        raise HTTPException(404)
+    for k, v in body.model_dump(exclude_unset=True).items():
+        setattr(r, k, v)
     db.commit()
     get_event_service().reload_rules()
     return r

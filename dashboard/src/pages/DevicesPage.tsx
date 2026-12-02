@@ -1,52 +1,171 @@
-import { FormEvent, useEffect, useState } from "react";
-import { api, Device, fmtTs } from "../lib/api";
-import { useAuth } from "../lib/auth";
-import { useLive } from "../lib/live";
+import { FormEvent, useState } from "react";
+import { QRCodeSVG } from "qrcode.react";
+import { Camera, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam } from "lucide-react";
+import { toast } from "sonner";
+import { ApiError, del, Device, patch, post, timeAgo } from "@/lib/api";
+import { isAdmin, useAuth } from "@/lib/auth";
+import { useServerInfo, useTick } from "@/lib/hooks";
+import { useLive, useLiveStore } from "@/lib/live";
+import { setPrefs, usePrefs } from "@/lib/prefs";
+import { cn, deviceColor, titleCase } from "@/lib/utils";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, StatusDot } from "@/components/ui";
+
+type Dev = Device & { kind?: string; source?: string | null; role?: string };
+const KINDS = [
+  { value: "phone", label: "Phone (browser)", icon: Smartphone, help: "Camera + GPS + motion sensors from a phone. Pair by scanning the QR code." },
+  { value: "rtsp", label: "IP camera (RTSP)", icon: Video, help: "rtsp://user:pass@192.168.1.50:554/stream1" },
+  { value: "http", label: "HTTP / MJPEG", icon: Camera, help: "http://192.168.1.60:8080/video" },
+  { value: "usb", label: "USB webcam", icon: Usb, help: "Camera index on the server, e.g. 0" },
+  { value: "file", label: "Video file", icon: Webcam, help: "Path to a video on the server (demo / testing)" },
+];
+
+function PairModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
+  const { sensorUrl, needsHost, host } = useServerInfo();
+  if (!d) return null;
+  const url = sensorUrl(d.token);
+  return (
+    <Modal open={!!d} onClose={onClose} title={`Pair "${d.name}"`}>
+      <div className="flex flex-col items-center gap-4 text-center">
+        {needsHost ? (
+          <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-left text-sm text-amber-200">
+            <TriangleAlert size={16} className="mt-0.5 shrink-0" />
+            <div>The server's LAN address is unknown because you opened the dashboard via localhost. Enter the laptop's Wi-Fi IP below (run <code>ipconfig</code>) so the phone can reach it.</div>
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-white p-4"><QRCodeSVG value={url} size={220} level="M" /></div>
+        )}
+        <div className="w-full">
+          <Field label="Server address phones use (LAN IP:port)">
+            <Input defaultValue={host ?? ""} placeholder="192.168.1.20:8000" onBlur={(e) => setPrefs({ sensorHost: e.target.value.trim() })} />
+          </Field>
+        </div>
+        <div className="flex w-full items-center gap-2 rounded-lg border border-line bg-bg-soft px-3 py-2">
+          <code className="flex-1 truncate text-left text-xs text-slate-300">{url}</code>
+          <button onClick={() => { navigator.clipboard?.writeText(url); toast.success("Link copied"); }} className="text-slate-400 hover:text-brand"><Copy size={15} /></button>
+        </div>
+        <ol className="w-full list-decimal space-y-1 pl-5 text-left text-sm text-slate-400">
+          <li>Connect the phone to the same Wi-Fi as this server.</li>
+          <li>Scan the QR code with the phone camera and open the link.</li>
+          <li>Accept the certificate warning (self-signed HTTPS), then allow camera, location and motion access.</li>
+          <li>Tap Start. The device turns green here within a few seconds.</li>
+        </ol>
+      </div>
+    </Modal>
+  );
+}
 
 export default function DevicesPage() {
+  useTick(15000);
   const { user } = useAuth();
-  const { online } = useLive();
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [name, setName] = useState("");
-  const [host, setHost] = useState(localStorage.getItem("sensorHost") || `${location.hostname}:8000`);
-  const load = () => api<Device[]>("/api/devices").then(setDevices);
-  useEffect(() => { load(); }, [online.size]);
+  const store = useLiveStore();
+  const devices = useLive((s) => s.devices) as Dev[];
+  const online = useLive((s) => s.online);
+  const health = useLive((s) => s.health);
+  const frameStats = useLive((s) => s.frameStats);
+  const imu = useLive((s) => s.imu);
+  const gps = useLive((s) => s.gps);
+  const { needsHost } = useServerInfo();
+  const [prefs] = usePrefs();
+  const [adding, setAdding] = useState(false);
+  const [pair, setPair] = useState<Dev | null>(null);
+  const [form, setForm] = useState({ name: "", kind: "phone", source: "" });
+  const [busy, setBusy] = useState(false);
 
   async function add(e: FormEvent) {
     e.preventDefault();
-    await api("/api/devices", { method: "POST", body: JSON.stringify({ name }) });
-    setName(""); load();
+    setBusy(true);
+    try {
+      const body = form.kind === "phone" ? { name: form.name } : { name: form.name, kind: form.kind, source: form.source };
+      const d = await post<Dev>("/api/devices", body);
+      await store.refreshDevices(); // show it immediately (no reload needed)
+      toast.success(`${d.name} registered`);
+      setAdding(false); setForm({ name: "", kind: "phone", source: "" });
+      if (form.kind === "phone") setPair(d);
+    } catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
   }
-  const url = (d: Device) => `https://${host}/sensor/?token=${d.token}`;
+  async function remove(d: Dev) {
+    if (!confirm(`Delete ${d.name}? Its pairing link stops working.`)) return;
+    await del(`/api/devices/${d.id}`); await store.refreshDevices(); toast(`${d.name} deleted`);
+  }
+  async function setRole(d: Dev, role: string) {
+    try { await patch(`/api/sensors/devices/${d.id}`, { role }); toast.success(`${d.name} set to ${role}`); store.refreshDevices(); }
+    catch (e) { toast.error((e as ApiError).status === 404 ? "Device roles need the sensor-fusion update on the server" : (e as Error).message); }
+  }
+  const K = KINDS.find((k) => k.value === form.kind)!;
 
   return (
-    <div className="page">
-      <h2>Sensor devices (phones)</h2>
-      <div className="card row-form">
-        <label>Laptop address the phones use (LAN IP:port)
-          <input value={host} onChange={(e) => { setHost(e.target.value); localStorage.setItem("sensorHost", e.target.value); }} />
-        </label>
-      </div>
-      {user?.role === "admin" && (
-        <form className="card row-form" onSubmit={add}>
-          <input placeholder="Device name, e.g. Gate phone" value={name} onChange={(e) => setName(e.target.value)} required />
-          <button>Register device</button>
-        </form>
+    <div className="p-4 lg:p-6">
+      <PageHeader title="Devices" subtitle={`${online.size} online · ${devices.length} registered`} icon={<MonitorSmartphone size={20} />}
+        actions={isAdmin(user) && <Button variant="primary" onClick={() => setAdding(true)}><Plus size={15} /> Add device</Button>} />
+      {needsHost && !prefs.sensorHost && (
+        <div className="mb-4 flex items-center gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
+          <TriangleAlert size={17} /> <span className="flex-1">You're on localhost, so phone links need the laptop's LAN IP. Open a device's QR panel to set it once, or open this dashboard via the LAN IP.</span>
+        </div>
       )}
-      <table>
-        <thead><tr><th>Name</th><th>Status</th><th>Last seen</th><th>Sensor link (open on the phone)</th><th></th></tr></thead>
-        <tbody>
-          {devices.map((d) => (
-            <tr key={d.id}>
-              <td>{d.name}</td>
-              <td><span className={`dot ${online.has(d.id) ? "ok" : "bad"}`} /> {online.has(d.id) ? "online" : "offline"}</td>
-              <td>{d.last_seen ? fmtTs(d.last_seen) : "never"}</td>
-              <td><code>{url(d)}</code> <button className="link" onClick={() => navigator.clipboard.writeText(url(d))}>copy</button></td>
-              <td>{user?.role === "admin" && <button className="link" onClick={() => api(`/api/devices/${d.id}`, { method: "DELETE" }).then(load)}>Delete</button>}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {devices.length === 0 ? (
+        <EmptyState icon={<Smartphone size={22} />} title="No devices registered" action={isAdmin(user) && <Button variant="primary" onClick={() => setAdding(true)}>Add your first device</Button>}>
+          Any phone becomes a sensor unit: camera, GPS and motion sensors stream to this server over Wi-Fi.
+        </EmptyState>
+      ) : (
+        <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+          {devices.map((d) => {
+            const on = online.has(d.id);
+            const h = health[d.id];
+            const fs = frameStats[d.id];
+            const last = imu[d.id]?.at(-1) as { battery?: number; activity?: string; state?: string } | undefined;
+            const g = gps[d.id]?.at(-1);
+            const kind = KINDS.find((k) => k.value === (d.kind ?? "phone")) ?? KINDS[0];
+            return (
+              <Card key={d.id} className={cn("overflow-hidden transition", on && "border-emerald-500/25")}>
+                <div className="flex items-start gap-3 p-4">
+                  <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl" style={{ background: `${deviceColor(d.id)}1a`, color: deviceColor(d.id) }}><kind.icon size={20} /></div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2"><span className="truncate font-semibold text-white">{d.name}</span><StatusDot online={on} /></div>
+                    <div className="text-xs text-slate-500">{kind.label} · #{d.id}{d.role ? ` · ${d.role}` : ""}</div>
+                  </div>
+                  <Badge tone={on ? "green" : "slate"}>{on ? "Online" : "Offline"}</Badge>
+                </div>
+                <div className="grid grid-cols-3 gap-px border-y border-line bg-line text-center">
+                  {[["Video", on && fs ? `${fs.fps} fps` : "—"], ["GPS", g ? `±${Math.round(g.accuracy ?? 0)} m` : d.last_lat != null ? "last fix" : "—"], ["Motion", on && last ? titleCase(last.activity ?? last.state ?? "—") : "—"]].map(([k, v]) => (
+                    <div key={k} className="bg-bg-panel px-2 py-2"><div className="text-[10px] uppercase tracking-wider text-slate-500">{k}</div><div className="truncate text-sm text-slate-200">{v}</div></div>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-slate-500">
+                  <span className="flex-1 truncate">{on ? (h ? `Health: ${h.state}${h.latency_ms != null ? ` · ${h.latency_ms} ms` : ""}` : "Streaming") : d.last_seen ? `Last seen ${timeAgo(d.last_seen)}` : "Never connected"}</span>
+                  {last?.battery != null && <span>🔋 {Math.round(last.battery * (last.battery <= 1 ? 100 : 1))}%</span>}
+                </div>
+                <div className="flex items-center gap-1 border-t border-line px-2 py-1.5">
+                  {(d.kind ?? "phone") === "phone" && <Button size="sm" variant="ghost" onClick={() => setPair(d)}><QrCode size={14} /> Pair / QR</Button>}
+                  {on && <a href={`/live?device=${d.id}`}><Button size="sm" variant="ghost"><ExternalLink size={14} /> Live</Button></a>}
+                  {isAdmin(user) && (
+                    <Select className="ml-auto h-8 w-32 text-xs" value={d.role ?? ""} onChange={(e) => setRole(d, e.target.value)} title="Sensor role">
+                      <option value="" disabled>Role…</option><option value="both">Camera + wearable</option><option value="camera">Camera only</option><option value="wearable">Wearable only</option>
+                    </Select>
+                  )}
+                  {isAdmin(user) && <button onClick={() => remove(d)} title="Delete" className="rounded p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-300"><Trash2 size={14} /></button>}
+                </div>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      <Modal open={adding} onClose={() => setAdding(false)} title="Add device" footer={<><Button variant="ghost" onClick={() => setAdding(false)}>Cancel</Button><Button variant="primary" type="submit" form="dev" loading={busy}>Add device</Button></>}>
+        <form id="dev" onSubmit={add} className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {KINDS.map((k) => (
+              <button type="button" key={k.value} onClick={() => setForm({ ...form, kind: k.value })}
+                className={cn("flex flex-col items-center gap-1 rounded-lg border p-3 text-xs transition", form.kind === k.value ? "border-brand/60 bg-brand/10 text-white" : "border-line text-slate-400 hover:border-line-strong")}>
+                <k.icon size={18} />{k.label}
+              </button>
+            ))}
+          </div>
+          <Field label="Name"><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={form.kind === "phone" ? "Guard 1 phone" : "Main gate camera"} /></Field>
+          {form.kind !== "phone" && <Field label="Source" hint={K.help}><Input required value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} placeholder={K.help} /></Field>}
+          {form.kind === "phone" && <p className="text-xs text-slate-500">{K.help}</p>}
+        </form>
+      </Modal>
+      <PairModal d={pair} onClose={() => setPair(null)} />
     </div>
   );
 }

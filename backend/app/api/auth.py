@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import User
-from ..schemas import TokenOut, UserCreate, UserOut
+from ..schemas import PasswordChange, TokenOut, UserCreate, UserOut, UserUpdate
 from ..security import create_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -40,3 +40,38 @@ def create_user(body: UserCreate, db: Session = Depends(get_db), _: User = Depen
     db.add(user)
     db.commit()
     return user
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(user_id: int, body: UserUpdate, db: Session = Depends(get_db), admin: User = Depends(require_role("admin"))):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(404)
+    if body.role is not None:
+        if body.role not in ("admin", "operator", "viewer"):
+            raise HTTPException(400, "Invalid role")
+        if user.id == admin.id and body.role != "admin":
+            raise HTTPException(400, "You can't remove your own admin role")
+        user.role = body.role
+    if body.is_active is not None:
+        if user.id == admin.id and not body.is_active:
+            raise HTTPException(400, "You can't disable your own account")
+        user.is_active = body.is_active
+    if body.password:
+        if len(body.password) < 8:
+            raise HTTPException(400, "Password must be at least 8 characters")
+        user.password_hash = hash_password(body.password)
+    db.commit()
+    return user
+
+
+@router.post("/me/password")
+def change_my_password(body: PasswordChange, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(400, "Current password is incorrect")
+    if len(body.new_password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
+    user = db.merge(user)
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    return {"ok": True}
