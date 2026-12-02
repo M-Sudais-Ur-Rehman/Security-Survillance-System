@@ -1,0 +1,81 @@
+"""FastAPI entry point.
+
+Run (from backend/):
+  uvicorn app.main:app --host 0.0.0.0 --port 8000 --ssl-keyfile ../certs/key.pem --ssl-certfile ../certs/cert.pem
+"""
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from .api import auth, devices, events, persons, recordings
+from .config import settings
+from .db import Base, SessionLocal, engine
+from .models import User
+from .security import hash_password
+from .ws import dashboard, sensor
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
+
+ROOT = Path(__file__).resolve().parents[2]
+SENSOR_DIR = ROOT / "sensor-client"
+DASHBOARD_DIST = ROOT / "dashboard" / "dist"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    Base.metadata.create_all(engine)
+    with SessionLocal() as db:
+        if not db.scalar(select(User).limit(1)):
+            db.add(User(username=settings.admin_username, password_hash=hash_password(settings.admin_password), role="admin"))
+            db.commit()
+            log.warning("Created first admin user '%s'. Change the password!", settings.admin_username)
+    n = persons.reload_gallery()
+    log.info("Face gallery loaded: %d embeddings", n)
+    yield
+
+
+app = FastAPI(title="Security Surveillance System", version="0.1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
+                   allow_methods=["*"], allow_headers=["*"])
+
+for r in (auth.router, devices.router, events.router, persons.router, recordings.router, sensor.router, dashboard.router):
+    app.include_router(r)
+
+
+@app.get("/api/health")
+def health():
+    from .ml.face import get_face_recognizer
+    from .ml.pose_tracker import YOLO
+    return {"ok": True, "ml_enabled": settings.ml_enabled, "yolo_installed": YOLO is not None,
+            "face_models": get_face_recognizer().available}
+
+
+# Phone sensor page (same origin as the WebSocket, so one certificate covers both)
+app.mount("/sensor", StaticFiles(directory=SENSOR_DIR, html=True), name="sensor")
+
+class SPAStaticFiles(StaticFiles):
+    """Serve index.html for unknown paths so React Router deep links (/map, /alerts) work on reload."""
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code == 404:
+                return await super().get_response("index.html", scope)
+            raise
+
+
+# Built dashboard (npm run build) served at / for a single-port demo; in dev use Vite on :5173
+if DASHBOARD_DIST.exists():
+    app.mount("/", SPAStaticFiles(directory=DASHBOARD_DIST, html=True), name="dashboard")
+else:
+    @app.get("/")
+    def root():
+        return RedirectResponse("/docs")

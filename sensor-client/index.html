@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Sensor Node</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>Sensor Node</h1>
+    <span id="status" class="pill off">offline</span>
+  </header>
+
+  <section id="setup">
+    <label>Device token
+      <input id="token" placeholder="paste token from dashboard" autocomplete="off" />
+    </label>
+    <label>Camera
+      <select id="facing">
+        <option value="environment">Back camera</option>
+        <option value="user">Front camera</option>
+      </select>
+    </label>
+    <label class="row"><input type="checkbox" id="useCam" checked /> Camera</label>
+    <label class="row"><input type="checkbox" id="useGps" checked /> GPS</label>
+    <label class="row"><input type="checkbox" id="useImu" checked /> Gyroscope / accelerometer</label>
+    <button id="start">Start streaming</button>
+    <p class="hint">Keep this page open and the screen on. Sensors need HTTPS; iOS will ask for motion permission.</p>
+  </section>
+
+  <section id="live" hidden>
+    <video id="video" playsinline muted autoplay></video>
+    <div class="stats">
+      <div><b>FPS</b> <span id="fps">0</span></div>
+      <div><b>GPS</b> <span id="gps">-</span></div>
+      <div><b>|a|</b> <span id="acc">-</span> m/s²</div>
+      <div><b>|ω|</b> <span id="gyro">-</span> °/s</div>
+      <div><b>RTT</b> <span id="rtt">-</span> ms</div>
+    </div>
+    <button id="stop" class="danger">Stop</button>
+  </section>
+
+  <canvas id="canvas" hidden></canvas>
+  <script src="sensor.js"></script>
+</body>
+</html>

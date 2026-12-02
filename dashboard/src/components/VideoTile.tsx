@@ -1,0 +1,58 @@
+// Draws the latest JPEG frame + detection overlays (boxes, skeleton, track id, action, identity) on a canvas.
+import { useEffect, useRef, useState } from "react";
+import { canOperate, useAuth } from "../lib/auth";
+import { FrameMsg, useLive } from "../lib/live";
+
+const SKELETON = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16]];
+const ALERT_ACTIONS = new Set(["falling", "lying", "punching", "running", "hands_up"]);
+
+export default function VideoTile({ deviceId, name }: { deviceId: number; name: string }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { onFrame, send } = useLive();
+  const { user } = useAuth();
+  const [info, setInfo] = useState<{ people: number; latency: number; recording: boolean }>({ people: 0, latency: 0, recording: false });
+
+  useEffect(() => onFrame(deviceId, (f: FrameMsg) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = canvas.current;
+      if (!c) return;
+      c.width = f.width; c.height = f.height;
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      ctx.lineWidth = 2; ctx.font = "14px sans-serif";
+      for (const d of f.detections) {
+        const [x1, y1, x2, y2] = [d.bbox[0] * f.width, d.bbox[1] * f.height, d.bbox[2] * f.width, d.bbox[3] * f.height];
+        const color = d.person_id ? "#f59e0b" : ALERT_ACTIONS.has(d.action) ? "#ef4444" : "#22c55e";
+        ctx.strokeStyle = color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        const label = `#${d.track_id} ${d.action}${d.person_name ? " · " + d.person_name : ""}`;
+        ctx.fillStyle = color; ctx.fillRect(x1, y1 - 18, ctx.measureText(label).width + 8, 18);
+        ctx.fillStyle = "#000"; ctx.fillText(label, x1 + 4, y1 - 4);
+        if (d.keypoints) {
+          ctx.strokeStyle = "#38bdf8";
+          for (const [a, b] of SKELETON) {
+            const p = d.keypoints[a], q = d.keypoints[b];
+            if (p[2] < 0.4 || q[2] < 0.4) continue;
+            ctx.beginPath(); ctx.moveTo(p[0] * f.width, p[1] * f.height); ctx.lineTo(q[0] * f.width, q[1] * f.height); ctx.stroke();
+          }
+        }
+      }
+      setInfo({ people: f.detections.length, latency: f.latency_ms, recording: f.recording });
+    };
+    img.src = `data:image/jpeg;base64,${f.jpeg}`;
+  }), [deviceId]);
+
+  const toggleRec = () => send({ type: "record", device_id: deviceId, action: info.recording ? "stop" : "start" });
+
+  return (
+    <div className="tile">
+      <div className="tile-head">
+        <b>{name}</b>
+        <span>{info.people} people · {info.latency} ms</span>
+        {info.recording && <span className="rec">● REC</span>}
+        {canOperate(user) && <button onClick={toggleRec}>{info.recording ? "Stop rec" : "Record"}</button>}
+      </div>
+      <canvas ref={canvas} />
+    </div>
+  );
+}
