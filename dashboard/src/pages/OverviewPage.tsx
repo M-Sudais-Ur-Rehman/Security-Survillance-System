@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, ArrowRight, BellRing, Cctv, Film, Radio, ScanFace, Users } from "lucide-react";
+import { Activity, ArrowRight, BellRing, Cctv, Film, Radio, Rocket, ScanFace, Users, X } from "lucide-react";
+import { isAdmin, useAuth } from "@/lib/auth";
+import { useSetupSteps } from "@/lib/setup";
 import { EventRow, parseTs, Recording, Person } from "@/lib/api";
 import { useApi, useTick } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
@@ -23,6 +25,13 @@ export default function OverviewPage() {
   const gps = useLive((s) => s.gps);
   const imu = useLive((s) => s.imu);
   const nav = useNavigate();
+  const { user } = useAuth();
+  const [hideSetup, setHideSetup] = useState(localStorage.getItem("cc.setupHidden") === "1");
+  const setup = useSetupSteps(isAdmin(user) && !hideSetup);
+  const devicesLoaded = useLive((s) => s.devicesLoaded);
+  useEffect(() => { // very first sign-in of an admin on an empty system: open the setup guide
+    if (isAdmin(user) && devicesLoaded && devices.length === 0 && !localStorage.getItem("cc.setupSeen")) nav("/setup");
+  }, [devicesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const since = useMemo(() => new Date(Date.now() - 24 * 3600e3).toISOString(), []);
   const { data: history = [] } = useApi<EventRow[]>(`/api/events?since=${encodeURIComponent(since)}&limit=1000`, [liveEvents.length > 0 ? Math.floor(liveEvents.length / 10) : 0]);
   const { data: recs = [] } = useApi<Recording[]>("/api/recordings?limit=200");
@@ -64,6 +73,15 @@ export default function OverviewPage() {
 
   return (
     <div className="space-y-5 p-4 lg:p-6">
+      {isAdmin(user) && !hideSetup && setup.loaded && !setup.complete && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-brand/30 bg-gradient-to-r from-brand/10 to-violet-500/5 px-4 py-3">
+          <Rocket size={18} className="text-brand" aria-hidden />
+          <div className="flex-1 text-sm"><b className="text-white">Finish setting up</b> <span className="text-slate-400">· {setup.done} of {setup.total} steps done. Next: {setup.steps.find((s) => !s.done)?.title}</span></div>
+          <div className="hidden h-1.5 w-32 overflow-hidden rounded bg-slate-800 sm:block"><div className="h-full bg-brand" style={{ width: `${(setup.done / setup.total) * 100}%` }} /></div>
+          <Link to="/setup" className="text-sm font-medium text-brand hover:underline">Open guide</Link>
+          <button aria-label="Hide setup reminder" onClick={() => { localStorage.setItem("cc.setupHidden", "1"); setHideSetup(true); }} className="rounded p-1 text-slate-500 hover:text-slate-300"><X size={15} /></button>
+        </div>
+      )}
       {critical.length > 0 && (
         <Link to="/alerts?status=open" className="flex items-center gap-3 rounded-xl border border-red-500/40 bg-gradient-to-r from-red-500/15 to-transparent px-4 py-3 shadow-danger">
           <BellRing className="animate-[wiggle_1s_ease-in-out_infinite] text-red-400" size={20} />

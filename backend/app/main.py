@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import audit
+from . import audit, notify  # noqa: F401  (registers audit_log / user_notify tables)
 from .api import auth, devices, events, persons, recordings, reports
 from .config import settings
 from .db import Base, SessionLocal, engine
@@ -70,7 +70,8 @@ class SPAStaticFiles(StaticFiles):
         try:
             return await super().get_response(path, scope)
         except StarletteHTTPException as e:
-            if e.status_code == 404:
+            # Unknown API paths must stay JSON 404s so clients can detect missing endpoints
+            if e.status_code == 404 and not path.startswith(("api/", "ws/")):
                 return await super().get_response("index.html", scope)
             raise
 

@@ -21,6 +21,8 @@ const UsersPage = lazy(() => import("./pages/UsersPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const ReportsPage = lazy(() => import("./pages/ReportsPage"));
 const AuditPage = lazy(() => import("./pages/AuditPage"));
+const HealthPage = lazy(() => import("./pages/HealthPage"));
+const SetupPage = lazy(() => import("./pages/SetupPage"));
 const IncidentReportPage = lazy(() => import("./pages/IncidentReportPage"));
 
 const Loading = () => (
@@ -61,6 +63,8 @@ export default function App() {
             {isAdmin(user) && <Route path="/users" element={<UsersPage />} />}
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/reports" element={<ReportsPage />} />
+            <Route path="/health" element={<HealthPage />} />
+            {isAdmin(user) && <Route path="/setup" element={<SetupPage />} />}
             {isAdmin(user) && <Route path="/audit" element={<AuditPage />} />}
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

@@ -89,6 +89,9 @@ class EventService:
                               "rule": rule.name if rule else None, "recording_id": recording_id},
                 }
             await hub.broadcast(payload, device_id)
+            if is_alert:  # e-mail / Telegram / webhook per user settings
+                from ..notify import dispatch
+                dispatch(payload["event"], snapshot)
 
 
 event_service: EventService | None = None

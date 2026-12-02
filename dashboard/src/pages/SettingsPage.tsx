@@ -9,6 +9,7 @@ import { usePrefs } from "@/lib/prefs";
 import { playAlert, unlockAudio } from "@/lib/sound";
 import { SEVERITIES, titleCase } from "@/lib/utils";
 import { Badge, Button, Card, CardHeader, Field, Input, PageHeader, Select, Switch } from "@/components/ui";
+import NotificationSettings from "@/components/NotificationSettings";
 
 export default function SettingsPage() {
   const { user } = useAuth();
@@ -21,7 +22,7 @@ export default function SettingsPage() {
 
   async function changePw(e: FormEvent) {
     e.preventDefault();
-    try { await post("/api/auth/me/password", { current_password: pw.current, new_password: pw.next }); toast.success("Password changed"); setPw({ current: "", next: "" }); }
+    try { await post("/api/auth/me/password", { current_password: pw.current, new_password: pw.next }); toast.success("Password changed"); localStorage.setItem("cc.pwChanged", "1"); setPw({ current: "", next: "" }); }
     catch (err) { toast.error((err as ApiError).status === 404 ? "Password change needs the updated server" : (err as Error).message); }
   }
 
@@ -29,8 +30,9 @@ export default function SettingsPage() {
     <div className="p-4 lg:p-6">
       <PageHeader title="Settings" subtitle="Preferences for this browser, your account and server status" icon={<Settings size={20} />} />
       <div className="grid gap-5 xl:grid-cols-2">
+        <NotificationSettings />
         <Card>
-          <CardHeader icon={<Bell size={16} />} title="Alerts & notifications" />
+          <CardHeader icon={<Bell size={16} />} title="In-dashboard alerts" subtitle="Saved to your account, so they follow you to any browser" />
           <div className="space-y-4 p-4">
             <div className="flex flex-wrap items-center gap-4">
               <Switch checked={prefs.sound} onChange={(v) => setPrefs({ sound: v })} label="Alarm sound" />

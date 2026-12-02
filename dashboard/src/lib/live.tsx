@@ -46,7 +46,13 @@ export interface LiveState {
 /** wearable_status WS message (sensor thread): e.g. the phone page went to the background. */
 export interface WearableStatus { device_id: number; imu_live?: boolean; visibility?: "visible" | "hidden"; reason?: string; errors?: Record<string, string> }
 /** camera_health WS message (camera-reliability thread). */
-export interface CameraHealth { device_id: number; state: "ok" | "degraded" | "stalled" | "offline"; fps_in?: number; fps_proc?: number; latency_ms?: number; dropped?: number; reconnects?: number; brightness?: number; low_light?: boolean }
+export interface CameraHealth {
+  device_id: number; state: "ok" | "degraded" | "stalled" | "offline"; kind?: string; problems?: string[];
+  fps_in?: number; fps_proc?: number; target_fps?: number; kbps?: number; latency_ms?: number; net_latency_ms?: number; infer_ms?: number; rtt_ms?: number;
+  frames_in?: number; frames_processed?: number; dropped?: number; decode_errors?: number; reconnects?: number; last_error?: string | null;
+  last_frame_age_s?: number | null; uptime_s?: number; width?: number; height?: number; brightness?: number; sharpness?: number; low_light?: boolean; enhanced?: boolean;
+  name?: string; timings_ms?: Record<string, number>; t?: number;
+}
 /** fusion_link WS message (sensor thread): a wearable matched to a camera track. */
 export interface FusionLink { wearable_id: number; camera_id: number; track_id: number; person_id: number | null; score: number; method: string; linked: boolean }
 export interface FallCheck { device_id: number; event_id: number; deadline_ts: number; result?: boolean }
@@ -65,6 +71,7 @@ class LiveStore {
   ws: WebSocket | null = null;
   private pending = false;
   private fpsWindow = new Map<number, number[]>();
+  latencyHist = new Map<number, { t: number; latency: number; fps: number; infer: number }[]>();
 
   subscribe = (l: Listener) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
   set(patch: Partial<LiveState>) {
@@ -181,7 +188,12 @@ class LiveStore {
         this.set({ wearable: { ...s.wearable, [m.device_id]: { ...(s.wearable[m.device_id] || {}), ...m } as WearableStatus } });
         break;
       case "camera_health":
-        this.set({ health: { ...s.health, [m.device_id]: m as CameraHealth } });
+        this.set({ health: { ...s.health, [m.device_id]: { ...(m as CameraHealth), t: Date.now() } } });
+        { // keep a short latency history per camera for sparklines
+          const h = this.latencyHist.get(m.device_id) || [];
+          h.push({ t: Date.now(), latency: m.latency_ms ?? 0, fps: m.fps_proc ?? m.fps_in ?? 0, infer: m.infer_ms ?? 0 });
+          this.latencyHist.set(m.device_id, h.slice(-120));
+        }
         break;
       case "fusion_link": {
         const key = `${m.wearable_id}`;

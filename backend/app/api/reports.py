@@ -137,3 +137,50 @@ def incident(event_id: int, db: Session = Depends(get_db), _: User = Depends(get
             "acknowledged_by": acker.username if acker else None,
             "recording": {"id": rec.id, "started_at": rec.started_at, "ended_at": rec.ended_at, "frames": rec.frames} if rec else None,
             "related": [ev_out(e) for e in related], "history": history}
+
+
+# ---------------- per-user notification settings ----------------
+from fastapi import HTTPException  # noqa: E402
+
+from .. import notify  # noqa: E402
+
+
+@router.get("/me/notifications")
+def get_my_notifications(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    n = db.scalar(select(notify.UserNotify).where(notify.UserNotify.user_id == user.id))
+    return notify.to_dict(n)
+
+
+@router.put("/me/notifications")
+def put_my_notifications(body: notify.NotifyIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    if body.min_severity not in notify.SEV_RANK:
+        raise HTTPException(422, "min_severity must be low, medium, high or critical")
+    if body.webhook_url and not body.webhook_url.startswith(("http://", "https://")):
+        raise HTTPException(422, "Webhook URL must start with http:// or https://")
+    n = db.scalar(select(notify.UserNotify).where(notify.UserNotify.user_id == user.id))
+    if n is None:
+        n = notify.UserNotify(user_id=user.id)
+        db.add(n)
+    data = body.model_dump()
+    if data["telegram_bot_token"].startswith("•••"):  # masked value echoed back: keep the stored token
+        data.pop("telegram_bot_token")
+    for k, v in data.items():
+        setattr(n, k, v)
+    db.commit()
+    return notify.to_dict(n)
+
+
+@router.post("/me/notifications/test")
+async def test_my_notifications(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    import asyncio
+    from datetime import datetime, timezone
+    n = db.scalar(select(notify.UserNotify).where(notify.UserNotify.user_id == user.id))
+    if n is None:
+        raise HTTPException(400, "Save your notification settings first")
+    event = {"id": 0, "ts": datetime.now(timezone.utc).isoformat(), "device_id": None, "category": "system",
+             "event_type": "test_notification", "severity": "high", "data": {"name": user.username}}
+    res = await asyncio.to_thread(notify.deliver, {c: getattr(n, c) for c in notify.NotifyIn.model_fields},
+                                  event, "Sentinel", None)
+    if not res:
+        raise HTTPException(400, "No channel configured: add an e-mail, Telegram chat or webhook URL")
+    return res

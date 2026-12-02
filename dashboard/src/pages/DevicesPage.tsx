@@ -1,16 +1,19 @@
 import { FormEvent, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Camera, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam } from "lucide-react";
+import { Camera, CheckCircle2, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, RotateCcw, ScanSearch, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam, XCircle } from "lucide-react";
 import { toast } from "sonner";
-import { ApiError, del, Device, patch, post, timeAgo } from "@/lib/api";
+import { api, ApiError, del, Device, patch, post, timeAgo } from "@/lib/api";
 import { isAdmin, useAuth } from "@/lib/auth";
 import { useServerInfo, useTick } from "@/lib/hooks";
 import { useLive, useLiveStore } from "@/lib/live";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
-import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, StatusDot } from "@/components/ui";
+import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, StatusDot, Switch } from "@/components/ui";
 
-type Dev = Device & { kind?: string; source?: string | null; role?: string };
+type Dev = Device & { kind?: string; source?: string | null; role?: string; enabled?: boolean; state?: string };
+interface SourceTest { ok: boolean; width?: number; height?: number; fps?: number; error?: string; preview?: string }
+const NOT_YET = "This needs the camera-reliability update on the server";
+const missing = (e: unknown) => [404, 405].includes((e as ApiError).status);
 const KINDS = [
   { value: "phone", label: "Phone (browser)", icon: Smartphone, help: "Camera + GPS + motion sensors from a phone. Pair by scanning the QR code." },
   { value: "rtsp", label: "IP camera (RTSP)", icon: Video, help: "rtsp://user:pass@192.168.1.50:554/stream1" },
@@ -54,6 +57,30 @@ function PairModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
   );
 }
 
+function StreamModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
+  const [cfg, setCfg] = useState({ auto: true, fps: 8, width: 640, quality: 0.6 });
+  const [busy, setBusy] = useState(false);
+  if (!d) return null;
+  async function apply() {
+    setBusy(true);
+    try { await post(`/api/devices/${d!.id}/stream-config`, cfg.auto ? { auto: true } : cfg); toast.success(cfg.auto ? "Automatic quality restored" : "Stream settings sent to the phone"); onClose(); }
+    catch (e) { toast.error(missing(e) ? NOT_YET : (e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title={`Stream quality · ${d.name}`} footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" onClick={apply} loading={busy}>Apply</Button></>}>
+      <div className="space-y-4">
+        <Switch checked={cfg.auto} onChange={(v) => setCfg({ ...cfg, auto: v })} label="Automatic (adapts to Wi-Fi and server load)" />
+        <div className={cfg.auto ? "pointer-events-none grid grid-cols-3 gap-3 opacity-40" : "grid grid-cols-3 gap-3"}>
+          <Field label="Frame rate"><Select value={cfg.fps} onChange={(e) => setCfg({ ...cfg, fps: +e.target.value })}>{[2, 4, 6, 8, 10, 12, 15].map((v) => <option key={v} value={v}>{v} fps</option>)}</Select></Field>
+          <Field label="Resolution"><Select value={cfg.width} onChange={(e) => setCfg({ ...cfg, width: +e.target.value })}>{[320, 480, 640, 960, 1280].map((v) => <option key={v} value={v}>{v} px wide</option>)}</Select></Field>
+          <Field label="JPEG quality"><Select value={cfg.quality} onChange={(e) => setCfg({ ...cfg, quality: +e.target.value })}>{[0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map((v) => <option key={v} value={v}>{Math.round(v * 100)}%</option>)}</Select></Field>
+        </div>
+        <p className="text-xs text-slate-500">Higher settings improve recognition at distance but use more Wi-Fi and server CPU/GPU.</p>
+      </div>
+    </Modal>
+  );
+}
+
 export default function DevicesPage() {
   useTick(15000);
   const { user } = useAuth();
@@ -71,6 +98,29 @@ export default function DevicesPage() {
   const [pair, setPair] = useState<Dev | null>(null);
   const [form, setForm] = useState({ name: "", kind: "phone", source: "" });
   const [busy, setBusy] = useState(false);
+  const [stream, setStream] = useState<Dev | null>(null);
+  const [test, setTest] = useState<SourceTest | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [usb, setUsb] = useState<{ index: number; source: string; width: number; height: number }[] | null>(null);
+
+  async function testSource() {
+    setTesting(true); setTest(null);
+    try { setTest(await post<SourceTest>("/api/devices/test-source", { source: form.source, kind: form.kind })); }
+    catch (e) { setTest({ ok: false, error: missing(e) ? NOT_YET : (e as Error).message }); } finally { setTesting(false); }
+  }
+  async function probeUsb() {
+    setTesting(true);
+    try { const r = await api<{ index: number; source: string; width: number; height: number }[]>("/api/devices/probe-usb"); setUsb(r); if (!r.length) toast("No USB cameras found on the server"); else setForm((f) => ({ ...f, source: r[0].source })); }
+    catch (e) { toast.error(missing(e) ? NOT_YET : (e as Error).message); } finally { setTesting(false); }
+  }
+  async function restart(d: Dev) {
+    try { await post(`/api/devices/${d.id}/restart`); toast.success(`Restarting ${d.name}`); }
+    catch (e) { toast.error(missing(e) ? NOT_YET : (e as Error).message); }
+  }
+  async function setEnabled(d: Dev, enabled: boolean) {
+    try { await patch(`/api/devices/${d.id}`, { enabled }); toast.success(`${d.name} ${enabled ? "enabled" : "disabled"}`); store.refreshDevices(); }
+    catch (e) { toast.error(missing(e) ? NOT_YET : (e as Error).message); }
+  }
 
   async function add(e: FormEvent) {
     e.preventDefault();
@@ -80,7 +130,7 @@ export default function DevicesPage() {
       const d = await post<Dev>("/api/devices", body);
       await store.refreshDevices(); // show it immediately (no reload needed)
       toast.success(`${d.name} registered`);
-      setAdding(false); setForm({ name: "", kind: "phone", source: "" });
+      setAdding(false); setForm({ name: "", kind: "phone", source: "" }); setTest(null); setUsb(null);
       if (form.kind === "phone") setPair(d);
     } catch (err) { toast.error((err as Error).message); } finally { setBusy(false); }
   }
@@ -122,7 +172,7 @@ export default function DevicesPage() {
                   <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl" style={{ background: `${deviceColor(d.id)}1a`, color: deviceColor(d.id) }}><kind.icon size={20} /></div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2"><span className="truncate font-semibold text-white">{d.name}</span><StatusDot online={on} /></div>
-                    <div className="text-xs text-slate-500">{kind.label} · #{d.id}{d.role ? ` · ${d.role}` : ""}</div>
+                    <div className="truncate text-xs text-slate-500">{kind.label} · #{d.id}{d.role ? ` · ${d.role}` : ""}{d.source ? ` · ${d.source}` : ""}</div>
                   </div>
                   <Badge tone={on ? "green" : "slate"}>{on ? "Online" : "Offline"}</Badge>
                 </div>
@@ -148,6 +198,9 @@ export default function DevicesPage() {
                 <div className="flex items-center gap-1 border-t border-line px-2 py-1.5">
                   {(d.kind ?? "phone") === "phone" && <Button size="sm" variant="ghost" onClick={() => setPair(d)}><QrCode size={14} /> Pair / QR</Button>}
                   {on && <a href={`/live?device=${d.id}`}><Button size="sm" variant="ghost"><ExternalLink size={14} /> Live</Button></a>}
+                  {on && (d.kind ?? "phone") === "phone" && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Stream quality for ${d.name}`} title="Stream quality" onClick={() => setStream(d)}><SlidersHorizontal size={14} /></Button>}
+                  {(on || (d.kind ?? "phone") !== "phone") && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Restart ${d.name}`} title="Restart camera" onClick={() => restart(d)}><RotateCcw size={14} /></Button>}
+                  {(d.kind ?? "phone") !== "phone" && isAdmin(user) && <Switch checked={d.enabled !== false} onChange={(v) => setEnabled(d, v)} />}
                   {isAdmin(user) && (
                     <Select className="ml-auto h-8 w-32 text-xs" value={d.role ?? ""} onChange={(e) => setRole(d, e.target.value)} title="Sensor role">
                       <option value="" disabled>Role…</option><option value="both">Camera + wearable</option><option value="camera">Camera only</option><option value="wearable">Wearable only</option>
@@ -172,11 +225,30 @@ export default function DevicesPage() {
             ))}
           </div>
           <Field label="Name"><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={form.kind === "phone" ? "Guard 1 phone" : "Main gate camera"} /></Field>
-          {form.kind !== "phone" && <Field label="Source" hint={K.help}><Input required value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} placeholder={K.help} /></Field>}
+          {form.kind !== "phone" && <>
+            <Field label="Source" hint={K.help}>
+              <div className="flex gap-2">
+                <Input required value={form.source} onChange={(e) => { setForm({ ...form, source: e.target.value }); setTest(null); }} placeholder={K.help} />
+                {form.kind === "usb" && <Button type="button" variant="outline" onClick={probeUsb} loading={testing && !form.source}><ScanSearch size={14} /> Detect</Button>}
+                <Button type="button" variant="outline" onClick={testSource} loading={testing} disabled={!form.source}>Test</Button>
+              </div>
+            </Field>
+            {usb && usb.length > 0 && (
+              <div className="flex flex-wrap gap-2">{usb.map((u) => <button type="button" key={u.index} onClick={() => setForm({ ...form, source: u.source })} className={cn("rounded-md px-2 py-1 text-xs ring-1", form.source === u.source ? "bg-brand/15 text-brand ring-brand/40" : "text-slate-300 ring-line")}>Camera {u.index} · {u.width}×{u.height}</button>)}</div>
+            )}
+            {test && (
+              <div className={cn("rounded-lg border p-3 text-sm", test.ok ? "border-emerald-500/30 bg-emerald-500/5" : "border-red-500/30 bg-red-500/5")}>
+                <div className="flex items-center gap-2">{test.ok ? <CheckCircle2 size={16} className="text-emerald-400" /> : <XCircle size={16} className="text-red-400" />}
+                  <span className={test.ok ? "text-emerald-200" : "text-red-200"}>{test.ok ? `Connected · ${test.width}×${test.height}${test.fps ? ` @ ${Math.round(test.fps)} fps` : ""}` : test.error ?? "Could not open the source"}</span></div>
+                {test.preview && <img src={test.preview} alt="Test frame from the camera" className="mt-2 w-full rounded border border-line" />}
+              </div>
+            )}
+          </>}
           {form.kind === "phone" && <p className="text-xs text-slate-500">{K.help}</p>}
         </form>
       </Modal>
       <PairModal d={pair} onClose={() => setPair(null)} />
+      <StreamModal d={stream} onClose={() => setStream(null)} />
     </div>
   );
 }

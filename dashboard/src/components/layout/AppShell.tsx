@@ -3,7 +3,8 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Bell, ChevronsLeft, ChevronsRight, LogOut, Menu, Search, ShieldHalf, Volume2, VolumeX, Wifi, WifiOff, X } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useLive, useLiveStore } from "@/lib/live";
-import { usePrefs } from "@/lib/prefs";
+import { loadPrefsFromServer, Prefs, startPrefsSync, usePrefs } from "@/lib/prefs";
+import { api, put } from "@/lib/api";
 import { unlockAudio } from "@/lib/sound";
 import { cn, sevStyle, titleCase } from "@/lib/utils";
 import { timeAgo } from "@/lib/api";
@@ -155,6 +156,18 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const current = NAV.flatMap((g) => g.items).find((i) => (i.to === "/" ? loc.pathname === "/" : loc.pathname.startsWith(i.to)));
 
   useEffect(() => { localStorage.setItem("cc.sidebar", collapsed ? "1" : "0"); }, [collapsed]);
+  useEffect(() => {
+    // Per-user preferences follow the operator across browsers.
+    let stop = () => {};
+    api<{ ui?: Partial<Prefs> } & Record<string, unknown>>("/api/me/notifications").then((n) => {
+      loadPrefsFromServer(n.ui);
+      stop = startPrefsSync(async (p) => {
+        const cur = await api<Record<string, unknown>>("/api/me/notifications");
+        await put("/api/me/notifications", { ...cur, ui: p });
+      });
+    }).catch(() => undefined);
+    return () => stop();
+  }, []);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen((v) => !v); } };
     window.addEventListener("keydown", h);

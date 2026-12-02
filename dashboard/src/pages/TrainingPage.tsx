@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { BrainCircuit, CheckCircle2, Cpu, Play, RotateCcw } from "lucide-react";
+import { BrainCircuit, CheckCircle2, ChevronDown, ChevronRight, Cpu, Play, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import { DatasetStats, fmtTs, Health, ModelsInfo, post, Task, TrainingStatus } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
@@ -21,6 +21,7 @@ export default function TrainingPage() {
   const { data: status, reload: reloadStatus } = useApi<TrainingStatus>(vision ? `/api/actions/${task}/training` : null, [task]);
   useInterval(() => { reloadStatus(); if (status?.state === "running") reloadModels(); }, status?.state === "running" ? 3000 : 15000);
   const running = status?.state === "running";
+  const [open, setOpen] = useState<number | null>(null);
   const chart = Object.entries(dataset ?? {}).map(([label, s]) => ({ label: titleCase(label), recorded: s.recorded, confirmed: s.confirmed, corrected: s.corrected, imported: s.imported, pseudo: s.pseudo }));
   const active = models?.versions.find((v) => v.version === models.active);
 
@@ -99,13 +100,35 @@ export default function TrainingPage() {
                 <tr><td className="text-slate-200">Rules (v0)</td><td className="text-slate-500">built-in</td><td>—</td><td>—</td><td>{models?.active === 0 && <Badge tone="green"><CheckCircle2 size={11} /> active</Badge>}</td>
                   <td>{canOperate(user) && models?.active !== 0 && <Button size="sm" variant="ghost" onClick={() => activate(0)}><RotateCcw size={13} /> Use</Button>}</td></tr>
                 {[...(models?.versions ?? [])].reverse().map((v) => (
-                  <tr key={v.version}>
-                    <td className="text-slate-200">v{v.version} <span className="text-xs text-slate-500">{v.arch}</span></td>
+                  <Fragment key={v.version}>
+                  <tr>
+                    <td className="text-slate-200">
+                      <button className="inline-flex items-center gap-1" aria-expanded={open === v.version} onClick={() => setOpen(open === v.version ? null : v.version)}>
+                        {open === v.version ? <ChevronDown size={13} /> : <ChevronRight size={13} />}v{v.version}</button> <span className="text-xs text-slate-500">{v.arch}{v.n_train ? ` · ${v.n_train} samples` : ""}</span></td>
                     <td className="text-xs text-slate-400">{fmtTs(v.created_at)}</td>
                     <td className="font-mono">{pct(v.holdout?.macro_f1)}</td><td className="font-mono">{pct(v.holdout?.accuracy)}</td>
                     <td>{models?.active === v.version ? <Badge tone="green"><CheckCircle2 size={11} /> active</Badge> : v.decision ? <Badge>{v.decision}</Badge> : null}</td>
                     <td>{canOperate(user) && models?.active !== v.version && <Button size="sm" variant="ghost" onClick={() => activate(v.version)}>Activate</Button>}</td>
                   </tr>
+                  {open === v.version && (
+                    <tr><td colSpan={6} className="bg-bg-soft/60">
+                      <div className="mb-1 text-[11px] uppercase tracking-wider text-slate-500">Per-class F1 on the holdout set</div>
+                      <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                        {Object.entries(v.holdout?.per_class ?? {}).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([k, f1]) => {
+                          const val = typeof f1 === "number" ? f1 : (f1 as { f1?: number })?.f1 ?? 0;
+                          return (
+                            <div key={k} className="flex items-center gap-2 text-xs">
+                              <span className="w-24 truncate text-slate-300">{titleCase(k)}</span>
+                              <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-800"><div className={cn("h-full rounded", val < 0.6 ? "bg-red-400" : val < 0.8 ? "bg-amber-400" : "bg-emerald-400")} style={{ width: `${val * 100}%` }} /></div>
+                              <span className="w-10 text-right font-mono text-slate-400">{pct(val)}</span>
+                            </div>
+                          );
+                        })}
+                        {!Object.keys(v.holdout?.per_class ?? {}).length && <span className="text-xs text-slate-500">No per-class metrics recorded for this version.</span>}
+                      </div>
+                    </td></tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </Table>

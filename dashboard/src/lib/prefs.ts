@@ -31,3 +31,23 @@ export function usePrefs(): [Prefs, (p: Partial<Prefs>) => void] {
   const s = useSyncExternalStore((cb) => { subs.add(cb); return () => subs.delete(cb); }, getPrefs);
   return [s, setPrefs];
 }
+
+// ---- server sync: prefs are stored per user (GET/PUT /api/me/notifications .ui) ----
+let syncTimer: number | undefined;
+let syncing = false;
+export function loadPrefsFromServer(ui: Partial<Prefs> | undefined) {
+  if (!ui || !Object.keys(ui).length) return;
+  syncing = true;
+  setPrefs(ui);
+  syncing = false;
+}
+/** Debounced push of prefs to the server after local changes. */
+export function startPrefsSync(push: (p: Prefs) => Promise<unknown>) {
+  const fn = () => {
+    if (syncing) return;
+    clearTimeout(syncTimer);
+    syncTimer = window.setTimeout(() => { push(state).catch(() => undefined); }, 1500);
+  };
+  subs.add(fn);
+  return () => { subs.delete(fn); };
+}
