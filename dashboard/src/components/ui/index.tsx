@@ -1,6 +1,6 @@
 // Small design-system primitives (shadcn-style, Tailwind only).
 import { ButtonHTMLAttributes, forwardRef, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes, useEffect } from "react";
-import { X } from "lucide-react";
+import { AlertOctagon, RefreshCw, X } from "lucide-react";
 import { cn, sevStyle, titleCase } from "@/lib/utils";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger" | "outline" | "success";
@@ -131,10 +131,10 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm animate-fade-in" onMouseDown={onClose}>
-      <div className={cn("max-h-[90vh] w-full overflow-hidden rounded-2xl border border-line bg-bg-panel shadow-2xl", wide ? "max-w-4xl" : "max-w-lg")} onMouseDown={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" className={cn("max-h-[90vh] w-full overflow-hidden rounded-2xl border border-line bg-bg-panel shadow-2xl", wide ? "max-w-4xl" : "max-w-lg")} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <h3 className="text-base font-semibold text-white">{title}</h3>
-          <button onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white"><X size={18} /></button>
+          <button aria-label="Close" onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white"><X size={18} /></button>
         </div>
         <div className="max-h-[calc(90vh-120px)] overflow-y-auto p-5">{children}</div>
         {footer && <div className="flex justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>}
@@ -153,11 +153,11 @@ export function Drawer({ open, onClose, title, children, actions }: { open: bool
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-[1000] flex justify-end bg-black/50 backdrop-blur-[2px]" onMouseDown={onClose}>
-      <aside className="flex h-full w-full max-w-xl flex-col border-l border-line bg-bg-panel shadow-2xl animate-slide-in" onMouseDown={(e) => e.stopPropagation()}>
+      <aside role="dialog" aria-modal="true" className="flex h-full w-full max-w-xl flex-col border-l border-line bg-bg-panel shadow-2xl animate-slide-in" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0 flex-1 text-base font-semibold text-white">{title}</div>
           {actions}
-          <button onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white"><X size={18} /></button>
+          <button aria-label="Close" onClick={onClose} className="rounded-md p-1 text-slate-400 hover:bg-white/5 hover:text-white"><X size={18} /></button>
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>
       </aside>
@@ -167,9 +167,9 @@ export function Drawer({ open, onClose, title, children, actions }: { open: bool
 
 export function Tabs<T extends string>({ value, onChange, tabs, className }: { value: T; onChange: (v: T) => void; tabs: { value: T; label: ReactNode; count?: number }[]; className?: string }) {
   return (
-    <div className={cn("inline-flex rounded-lg border border-line bg-bg-soft p-0.5", className)}>
+    <div role="tablist" className={cn("inline-flex max-w-full overflow-x-auto rounded-lg border border-line bg-bg-soft p-0.5", className)}>
       {tabs.map((t) => (
-        <button key={t.value} onClick={() => onChange(t.value)}
+        <button key={t.value} role="tab" aria-selected={value === t.value} onClick={() => onChange(t.value)}
           className={cn("inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition", value === t.value ? "bg-slate-700/80 text-white shadow" : "text-slate-400 hover:text-slate-200")}>
           {t.label}{t.count !== undefined && <span className="rounded bg-black/30 px-1 text-[10px] text-slate-300">{t.count}</span>}
         </button>
@@ -214,4 +214,24 @@ export const Pill = ({ children }: { children: ReactNode }) => (
 
 export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("animate-pulse rounded-md bg-slate-800/60", className)} />;
+}
+
+export function ErrorState({ message, onRetry, className }: { message: string; onRetry?: () => void; className?: string }) {
+  return (
+    <div role="alert" className={cn("flex flex-col items-center justify-center rounded-xl border border-red-500/30 bg-red-500/5 px-6 py-10 text-center", className)}>
+      <AlertOctagon className="text-red-400" size={26} aria-hidden />
+      <div className="mt-2 text-sm font-semibold text-red-200">Couldn't load this data</div>
+      <div className="mt-1 max-w-md text-sm text-slate-400">{message}</div>
+      {onRetry && <Button size="sm" variant="outline" className="mt-4" onClick={onRetry}><RefreshCw size={13} /> Try again</Button>}
+    </div>
+  );
+}
+
+/** Icon-only button with an accessible name (title doubles as tooltip). */
+export function IconButton({ label, className, children, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string }) {
+  return (
+    <button type="button" aria-label={label} title={label} className={cn("grid h-8 w-8 place-items-center rounded-md text-slate-400 transition hover:bg-white/5 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/60", className)} {...p}>
+      {children}
+    </button>
+  );
 }

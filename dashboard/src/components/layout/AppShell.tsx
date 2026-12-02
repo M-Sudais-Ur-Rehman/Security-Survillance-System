@@ -32,7 +32,7 @@ function AlertBell() {
   const nav = useNavigate();
   return (
     <div className="relative">
-      <button onClick={() => { setOpen(!open); store.markAlertsSeen(); }}
+      <button aria-label={`Alerts${unseen ? `, ${unseen} new` : ""}`} aria-expanded={open} onClick={() => { setOpen(!open); store.markAlertsSeen(); }}
         className={cn("relative grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5", unseen > 0 && "border-red-500/40 text-red-300")}>
         <Bell size={17} className={unseen > 0 ? "animate-[wiggle_1s_ease-in-out_infinite]" : ""} />
         {unseen > 0 && <span className="absolute -right-1 -top-1 min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] font-bold leading-[18px] text-white">{unseen > 99 ? "99+" : unseen}</span>}
@@ -76,7 +76,7 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
     <>
       {mobileOpen && <div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={closeMobile} />}
       <aside className={cn(
-        "fixed inset-y-0 left-0 z-50 flex flex-col border-r border-line bg-bg-soft/95 backdrop-blur transition-all duration-200 lg:static lg:translate-x-0",
+        "fixed inset-y-0 left-0 z-50 flex flex-col print:hidden border-r border-line bg-bg-soft/95 backdrop-blur transition-all duration-200 lg:static lg:translate-x-0",
         collapsed ? "w-[68px]" : "w-64", mobileOpen ? "translate-x-0" : "-translate-x-full",
       )}>
         <div className="flex h-16 items-center gap-3 border-b border-line px-4">
@@ -89,9 +89,9 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
               <div className="text-[10px] uppercase tracking-[.2em] text-slate-500">Command Center</div>
             </div>
           )}
-          <button onClick={closeMobile} className="ml-auto text-slate-400 lg:hidden"><X size={18} /></button>
+          <button aria-label="Close navigation" onClick={closeMobile} className="ml-auto text-slate-400 lg:hidden"><X size={18} /></button>
         </div>
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
+        <nav aria-label="Main" className="flex-1 overflow-y-auto px-3 py-4">
           {NAV.map((g) => {
             const items = g.items.filter((i) => allowed(i, user?.role));
             if (!items.length) return null;
@@ -133,9 +133,9 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
                 <div className="text-[11px] capitalize text-slate-500">{user?.role}</div>
               </div>
             )}
-            {!collapsed && <button onClick={logout} title="Sign out" className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-red-300"><LogOut size={16} /></button>}
+            {!collapsed && <button onClick={logout} title="Sign out" aria-label="Sign out" className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 hover:text-red-300"><LogOut size={16} /></button>}
           </div>
-          <button onClick={() => setCollapsed(!collapsed)} className="mt-1 hidden w-full items-center justify-center gap-2 rounded-lg py-1.5 text-xs text-slate-500 hover:bg-white/5 hover:text-slate-300 lg:flex">
+          <button aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed(!collapsed)} className="mt-1 hidden w-full items-center justify-center gap-2 rounded-lg py-1.5 text-xs text-slate-500 hover:bg-white/5 hover:text-slate-300 lg:flex">
             {collapsed ? <ChevronsRight size={15} /> : <><ChevronsLeft size={15} /> Collapse</>}
           </button>
         </div>
@@ -164,11 +164,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-bg bg-grid">
+    <div className="flex h-screen overflow-hidden bg-bg bg-grid print:h-auto print:overflow-visible">
+      <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[2000] focus:rounded-lg focus:bg-brand focus:px-3 focus:py-2 focus:text-slate-950">Skip to content</a>
       <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} mobileOpen={mobileOpen} closeMobile={() => setMobileOpen(false)} />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 shrink-0 items-center gap-3 border-b border-line bg-bg-soft/70 px-4 backdrop-blur lg:px-6">
-          <button className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 lg:hidden" onClick={() => setMobileOpen(true)}><Menu size={20} /></button>
+      <div className="flex min-w-0 flex-1 flex-col print:block">
+        <header className="print:hidden flex h-16 shrink-0 items-center gap-3 border-b border-line bg-bg-soft/70 px-4 backdrop-blur lg:px-6">
+          <button aria-label="Open navigation" className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 lg:hidden" onClick={() => setMobileOpen(true)}><Menu size={20} /></button>
           <div className="hidden min-w-0 sm:block">
             <div className="text-[10px] uppercase tracking-[.18em] text-slate-500">{NAV.find((g) => g.items.includes(current!))?.section ?? "Command"}</div>
             <div className="truncate text-sm font-semibold text-white">{current?.label ?? "Command Center"}</div>
@@ -178,12 +179,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <Search size={15} /> <span className="flex-1 text-left">Jump to…</span> <span className="hidden sm:inline"><Kbd>Ctrl K</Kbd></span>
           </button>
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
-            <div className={cn("hidden items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs sm:flex", connected ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-300" : "border-red-500/40 bg-red-500/10 text-red-300")}>
+            <div role="status" aria-live="polite" className={cn("hidden items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs sm:flex", connected ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-300" : "border-red-500/40 bg-red-500/10 text-red-300")}>
               {connected ? <Wifi size={14} /> : <WifiOff size={14} />}
               <span className="font-medium">{connected ? "LIVE" : "OFFLINE"}</span>
               <span className="text-slate-400">· {online.size} online</span>
             </div>
-            <button onClick={() => setPrefs({ sound: !prefs.sound })} title={prefs.sound ? "Mute alarms" : "Unmute alarms"}
+            <button onClick={() => setPrefs({ sound: !prefs.sound })} title={prefs.sound ? "Mute alarms" : "Unmute alarms"} aria-label={prefs.sound ? "Mute alarms" : "Unmute alarms"} aria-pressed={!prefs.sound}
               className="grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5">
               {prefs.sound ? <Volume2 size={17} /> : <VolumeX size={17} className="text-slate-500" />}
             </button>
@@ -196,7 +197,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <WifiOff size={13} /> Connection to the server lost. Reconnecting automatically…
           </div>
         )}
-        <main className="min-h-0 flex-1 overflow-y-auto">{children}</main>
+        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none print:overflow-visible">{children}</main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>

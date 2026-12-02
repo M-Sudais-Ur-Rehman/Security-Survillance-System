@@ -83,3 +83,28 @@ export function timeAgo(s: string | Date) {
   if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
   return `${Math.floor(sec / 86400)}d ago`;
 }
+
+// ---- reports & audit ----
+export interface ReportSummary {
+  since: string; until: string;
+  totals: { events: number; alerts: number; acknowledged: number; ack_rate: number | null; mtta_seconds: number | null; median_tta_seconds: number | null; recordings: number; recorded_seconds: number };
+  by_day: { day: string; events: number; alerts: number }[];
+  heatmap: number[][];
+  by_type: { category: string; type: string; count: number }[];
+  by_category: Record<string, number>;
+  by_severity: Record<string, number>;
+  by_device: { device_id: number | null; name: string; events: number; alerts: number; acked: number; critical: number }[];
+  points: [number, number, string, boolean][];
+}
+export interface AuditRow { id: number; ts: string; user_id: number | null; username: string | null; action: string; method: string; path: string; status: number; ip: string | null; detail: string | null }
+export interface IncidentReport {
+  event: EventRow; device: { id: number; name: string } | null; person: { id: number; name: string; category: string } | null;
+  acknowledged_by: string | null; recording: { id: number; started_at: string; ended_at: string | null; frames: number } | null;
+  related: EventRow[]; history: { ts: string; username: string | null; action: string }[];
+}
+export const fmtDuration = (sec: number | null | undefined) => {
+  if (sec == null) return "—";
+  if (sec < 60) return `${Math.round(sec)}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+  return `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`;
+};

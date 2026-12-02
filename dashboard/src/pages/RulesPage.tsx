@@ -83,7 +83,7 @@ export default function RulesPage() {
                       <td><SeverityBadge severity={r.severity} /></td>
                       <td>{r.record_clip ? <Badge tone="brand">record</Badge> : <span className="text-slate-600">—</span>}</td>
                       <td><Switch checked={r.enabled} onChange={() => toggle(r)} disabled={!can} /></td>
-                      <td className="text-right">{can && <button onClick={() => remove(r)} className="rounded p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-300"><Trash2 size={14} /></button>}</td>
+                      <td className="text-right">{can && <button aria-label={`Delete rule ${r.name}`} onClick={() => remove(r)} className="rounded p-1.5 text-slate-500 hover:bg-red-500/10 hover:text-red-300"><Trash2 size={14} /></button>}</td>
                     </tr>
                   );
                 })}

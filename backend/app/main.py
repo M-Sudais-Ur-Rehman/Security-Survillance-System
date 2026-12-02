@@ -14,7 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .api import auth, devices, events, persons, recordings
+from . import audit
+from .api import auth, devices, events, persons, recordings, reports
 from .config import settings
 from .db import Base, SessionLocal, engine
 from .models import User
@@ -43,10 +44,12 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Security Surveillance System", version="0.1.0", lifespan=lifespan)
+app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, devices.router, events.router, persons.router, recordings.router, sensor.router, dashboard.router):
+for r in (auth.router, devices.router, events.router, persons.router, recordings.router, reports.router, sensor.router,
+          dashboard.router):
     app.include_router(r)
 
 

@@ -13,11 +13,12 @@ const pct = (v?: number) => (v == null ? "—" : `${(v * 100).toFixed(1)}%`);
 
 export default function TrainingPage() {
   const { user } = useAuth();
-  const [task, setTask] = useState<Task>("action");
+  const [task, setTask] = useState<Task | "har">("action");
   const { data: health } = useApi<Health>("/api/health");
-  const { data: dataset, error: dsErr } = useApi<DatasetStats>(`/api/actions/${task}/dataset`, [task]);
-  const { data: models, reload: reloadModels } = useApi<ModelsInfo>(`/api/actions/${task}/models`, [task]);
-  const { data: status, reload: reloadStatus } = useApi<TrainingStatus>(`/api/actions/${task}/training`, [task]);
+  const vision = task !== "har";
+  const { data: dataset, error: dsErr } = useApi<DatasetStats>(vision ? `/api/actions/${task}/dataset` : null, [task]);
+  const { data: models, reload: reloadModels } = useApi<ModelsInfo>(vision ? `/api/actions/${task}/models` : null, [task]);
+  const { data: status, reload: reloadStatus } = useApi<TrainingStatus>(vision ? `/api/actions/${task}/training` : null, [task]);
   useInterval(() => { reloadStatus(); if (status?.state === "running") reloadModels(); }, status?.state === "running" ? 3000 : 15000);
   const running = status?.state === "running";
   const chart = Object.entries(dataset ?? {}).map(([label, s]) => ({ label: titleCase(label), recorded: s.recorded, confirmed: s.confirmed, corrected: s.corrected, imported: s.imported, pseudo: s.pseudo }));
@@ -36,10 +37,11 @@ export default function TrainingPage() {
     <div className="p-4 lg:p-6">
       <PageHeader title="AI Models" subtitle="Action recognition models, training data and the human-in-the-loop retraining cycle" icon={<BrainCircuit size={20} />}
         actions={<>
-          <Tabs value={task} onChange={setTask} tabs={[{ value: "action", label: "Actions" }, { value: "interaction", label: "Interactions" }]} />
-          {canOperate(user) && <Button variant="primary" onClick={retrain} loading={running} disabled={!!dsErr}><Play size={14} /> {running ? "Training…" : "Retrain now"}</Button>}
+          <Tabs value={task} onChange={setTask} tabs={[{ value: "action", label: "Actions" }, { value: "interaction", label: "Interactions" }, { value: "har", label: "Wearable HAR" }]} />
+          {canOperate(user) && vision && <Button variant="primary" onClick={retrain} loading={running} disabled={!!dsErr}><Play size={14} /> {running ? "Training…" : "Retrain now"}</Button>}
         </>} />
 
+      {!vision ? <HarPanel /> : <>
       <div className="mb-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         <Card className="p-4">
           <div className="text-xs uppercase tracking-wider text-slate-400">Active model</div>
@@ -110,6 +112,49 @@ export default function TrainingPage() {
           </Card>
         </div>
       )}
+      </>}
+    </div>
+  );
+}
+
+interface HarModels { har: { backend: string; labels: string[]; meta?: Record<string, unknown> | null; path: string }; onnxruntime_providers?: string[]; ml_device?: string }
+interface HarDataset { labels: string[]; totals: { label: string; recordings: number; seconds: number }[]; recordings: { id: number; device_id: number | null; label: string; started_at: string; seconds: number; source: string }[] }
+
+function HarPanel() {
+  const { data: m, error } = useApi<HarModels>("/api/sensors/models");
+  const { data: ds } = useApi<HarDataset>("/api/sensors/dataset");
+  if (error) return <EmptyState icon={<BrainCircuit size={22} />} title="Wearable activity model not installed on this server">The HAR model ships with the sensor-fusion update. Once it is deployed, its status and training data appear here.</EmptyState>;
+  const chart = (ds?.totals ?? []).map((t) => ({ label: titleCase(t.label), seconds: t.seconds, recordings: t.recordings }));
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-4 md:grid-cols-3">
+        <Card className="p-4"><div className="text-xs uppercase tracking-wider text-slate-400">Backend</div><div className="mt-2 text-xl font-semibold text-white">{m ? (m.har.backend === "onnx" ? "ONNX model" : "Heuristic rules") : "—"}</div><div className="truncate text-xs text-slate-500">{m?.har.path}</div></Card>
+        <Card className="p-4"><div className="text-xs uppercase tracking-wider text-slate-400">Compute</div><div className="mt-2 text-xl font-semibold text-white">{m?.ml_device ?? "—"}</div><div className="truncate text-xs text-slate-500">{m?.onnxruntime_providers?.join(", ")}</div></Card>
+        <Card className="p-4"><div className="text-xs uppercase tracking-wider text-slate-400">Labelled data</div><div className="mt-2 font-mono text-xl font-semibold text-white">{Math.round((ds?.totals ?? []).reduce((n, t) => n + t.seconds, 0))} s</div><div className="text-xs text-slate-500">{(ds?.totals ?? []).reduce((n, t) => n + t.recordings, 0)} recordings · {m?.har.labels.length ?? 0} classes</div></Card>
+      </div>
+      <div className="grid gap-5 xl:grid-cols-2">
+        <Card>
+          <CardHeader title="Seconds of labelled motion per activity" subtitle="Label more on the Wearables page or by reviewing wearable alerts" />
+          <div className="h-72 p-3">
+            <ResponsiveContainer>
+              <BarChart data={chart} layout="vertical" margin={{ left: 20, right: 10 }}>
+                <XAxis type="number" tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" />
+                <YAxis type="category" dataKey="label" tick={{ fill: "#94a3b8", fontSize: 11 }} stroke="#1e293b" width={90} />
+                <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "rgba(255,255,255,.03)" }} />
+                <Bar dataKey="seconds" fill="#34d399" radius={[0, 4, 4, 0]} name="Seconds" />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </Card>
+        <Card>
+          <CardHeader title="Recent samples" />
+          <Table className="rounded-none border-0">
+            <thead><tr><th>When</th><th>Label</th><th>Length</th><th>Source</th></tr></thead>
+            <tbody>{(ds?.recordings ?? []).slice(0, 12).map((r) => <tr key={r.id}><td className="text-xs text-slate-400">{fmtTs(r.started_at)}</td><td>{titleCase(r.label)}</td><td className="font-mono">{r.seconds.toFixed(1)}s</td><td><Badge>{r.source}</Badge></td></tr>)}
+              {!ds?.recordings?.length && <tr><td colSpan={4} className="py-6 text-center text-slate-500">No samples yet.</td></tr>}</tbody>
+          </Table>
+        </Card>
+      </div>
     </div>
   );
 }

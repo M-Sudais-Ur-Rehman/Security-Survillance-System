@@ -1,4 +1,4 @@
-import { Activity, Bell, BrainCircuit, Cctv, Film, LayoutDashboard, Map, Settings, ShieldCheck, Smartphone, UserSquare2, Users } from "lucide-react";
+import { Activity, BarChart3, Bell, ScrollText, BrainCircuit, Cctv, Film, LayoutDashboard, Map, Settings, ShieldCheck, Smartphone, UserSquare2, Users } from "lucide-react";
 import type { Role } from "@/lib/api";
 
 export interface NavItem { to: string; label: string; icon: typeof Activity; minRole?: Role; keywords?: string }
@@ -12,6 +12,7 @@ export const NAV: { section: string; items: NavItem[] }[] = [
   { section: "Investigate", items: [
     { to: "/alerts", label: "Alerts & Events", icon: Bell, keywords: "incidents timeline acknowledge" },
     { to: "/recordings", label: "Recordings", icon: Film, keywords: "footage clips playback" },
+    { to: "/reports", label: "Reports", icon: BarChart3, keywords: "analytics heatmap statistics pdf export" },
   ] },
   { section: "Configure", items: [
     { to: "/people", label: "People", icon: UserSquare2, keywords: "faces enrol watchlist" },
@@ -21,6 +22,7 @@ export const NAV: { section: string; items: NavItem[] }[] = [
   ] },
   { section: "Administration", items: [
     { to: "/users", label: "Users & Roles", icon: Users, minRole: "admin", keywords: "accounts operators" },
+    { to: "/audit", label: "Audit Log", icon: ScrollText, minRole: "admin", keywords: "history who changed security log" },
     { to: "/settings", label: "Settings", icon: Settings, keywords: "preferences sound notifications" },
   ] },
 ];

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Bell, Check, CheckCheck, Download, Filter, MapPin, RefreshCw, Search, ThumbsDown, ThumbsUp } from "lucide-react";
+import { Bell, Check, CheckCheck, Download, FileText, Filter, MapPin, RefreshCw, Search, ThumbsDown, ThumbsUp } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, authUrl, EventRow, fmtTs, LabelSet, parseTs, post } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { useLive, useLiveStore } from "@/lib/live";
 import { cn, DEFAULT_LABELS, download, SEVERITIES, sevStyle, titleCase } from "@/lib/utils";
-import { Badge, Button, Card, Drawer, EmptyState, Field, Input, PageHeader, Select, SeverityBadge, Tabs } from "@/components/ui";
+import { Badge, Button, Card, Drawer, EmptyState, ErrorState, Field, Input, PageHeader, Select, SeverityBadge, Tabs } from "@/components/ui";
 import EventItem, { CATEGORY_ICON, describe } from "@/components/EventItem";
 import MapView from "@/components/MapView";
 
@@ -73,6 +73,7 @@ export default function AlertsPage() {
   const [status, setStatus] = useState<Status>((params.get("status") as Status) || "open");
   const [f, setF] = useState({ category: "", severity: "", device: "", since: "", until: "", q: "" });
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [showFilters, setShowFilters] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const query = useMemo(() => {
@@ -85,7 +86,7 @@ export default function AlertsPage() {
     if (f.until) q.set("until", new Date(f.until).toISOString());
     return q.toString();
   }, [status, f.category, f.device, f.since, f.until]);
-  const { data: rows = [], setData: setRows, loading, reload } = useApi<EventRow[]>(`/api/events?${query}`);
+  const { data: rows = [], setData: setRows, loading, error, reload } = useApi<EventRow[]>(`/api/events?${query}`);
 
   // Prepend live events that match the current filter, so the list updates without polling.
   const merged = useMemo(() => {
@@ -152,16 +153,17 @@ export default function AlertsPage() {
         ]} />
         <div className="relative min-w-48 flex-1">
           <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
-          <Input className="pl-9" placeholder="Search type, person, details…" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
+          <Input aria-label="Search events" className="pl-9" placeholder="Search type, person, details…" value={f.q} onChange={(e) => setF({ ...f, q: e.target.value })} />
         </div>
+        <Button variant="outline" size="sm" className="md:hidden" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}><Filter size={14} /> Filters{(f.category || f.severity || f.device || f.since || f.until) ? " •" : ""}</Button>
       </div>
-      <Card className="mb-4 flex flex-wrap items-end gap-3 p-3">
-        <Filter size={16} className="mb-2.5 text-slate-500" />
-        <Field label="Category" className="w-36"><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="">All</option>{CATEGORIES.map((c) => <option key={c} value={c}>{titleCase(c)}</option>)}</Select></Field>
-        <Field label="Severity" className="w-32"><Select value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="">All</option>{SEVERITIES.map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}</Select></Field>
-        <Field label="Device" className="w-40"><Select value={f.device} onChange={(e) => setF({ ...f, device: e.target.value })}><option value="">All devices</option>{devices.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>
-        <Field label="From" className="w-52"><Input type="datetime-local" value={f.since} onChange={(e) => setF({ ...f, since: e.target.value })} /></Field>
-        <Field label="To" className="w-52"><Input type="datetime-local" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></Field>
+      <Card className={cn("mb-4 flex-wrap items-end gap-3 p-3 md:flex", showFilters ? "flex" : "hidden")}>
+        <Filter size={16} className="mb-2.5 hidden text-slate-500 md:block" aria-hidden />
+        <Field label="Category" className="w-full sm:w-36"><Select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}><option value="">All</option>{CATEGORIES.map((c) => <option key={c} value={c}>{titleCase(c)}</option>)}</Select></Field>
+        <Field label="Severity" className="w-full sm:w-32"><Select value={f.severity} onChange={(e) => setF({ ...f, severity: e.target.value })}><option value="">All</option>{SEVERITIES.map((s) => <option key={s} value={s}>{titleCase(s)}</option>)}</Select></Field>
+        <Field label="Device" className="w-full sm:w-40"><Select value={f.device} onChange={(e) => setF({ ...f, device: e.target.value })}><option value="">All devices</option>{devices.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field>
+        <Field label="From" className="w-full sm:w-52"><Input type="datetime-local" value={f.since} onChange={(e) => setF({ ...f, since: e.target.value })} /></Field>
+        <Field label="To" className="w-full sm:w-52"><Input type="datetime-local" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></Field>
         {(f.category || f.severity || f.device || f.since || f.until || f.q) && <Button variant="ghost" size="sm" className="mb-0.5" onClick={() => setF({ category: "", severity: "", device: "", since: "", until: "", q: "" })}>Clear</Button>}
       </Card>
 
@@ -173,7 +175,7 @@ export default function AlertsPage() {
         </div>
       )}
 
-      {list.length === 0 ? (
+      {error && !rows.length ? <ErrorState message={error} onRetry={reload} /> : list.length === 0 ? (
         <EmptyState icon={<Bell size={22} />} title={status === "open" ? "All clear" : "No matching events"}>
           {status === "open" ? "There are no unacknowledged alerts." : "Try widening the filters or date range."}
         </EmptyState>
@@ -192,18 +194,18 @@ export default function AlertsPage() {
                   return (
                     <div key={e.id} className={cn("flex items-center gap-3 px-3 py-2.5 transition hover:bg-white/[.02]", current?.id === e.id && "bg-brand/5", e.alert && !e.acknowledged_at && "border-l-2 border-l-red-500/70")}>
                       {canOperate(user) && e.alert && !e.acknowledged_at
-                        ? <input type="checkbox" checked={selected.has(e.id)} onChange={() => toggle(e.id)} className="h-4 w-4 accent-cyan-400" />
+                        ? <input type="checkbox" aria-label={`Select ${e.type} alert`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} className="h-4 w-4 accent-cyan-400" />
                         : <span className="w-4" />}
-                      <span className="w-16 font-mono text-xs text-slate-500">{parseTs(e.ts).toLocaleTimeString([], { hour12: false })}</span>
+                      <span className="hidden w-16 font-mono text-xs text-slate-500 sm:inline">{parseTs(e.ts).toLocaleTimeString([], { hour12: false })}</span>
                       <div className={cn("grid h-8 w-8 shrink-0 place-items-center rounded-lg", s.bg, s.text)}><Icon size={15} /></div>
                       <button onClick={() => openEvent(e.id)} className="min-w-0 flex-1 text-left">
                         <div className="truncate text-sm font-medium text-slate-100">{describe(e)}</div>
                         <div className="truncate text-xs text-slate-500">{name(e.device_id)} · {titleCase(e.category)}{e.track_id != null && ` · track #${e.track_id}`}{e.confidence != null && ` · ${Math.round(e.confidence * 100)}%`}</div>
                       </button>
                       {e.data?.feedback && <Badge tone={e.data.feedback.correct ? "green" : "violet"}>{e.data.feedback.correct ? "confirmed" : "corrected"}</Badge>}
-                      {e.recording_id && <Badge tone="brand">clip</Badge>}
+                      {e.recording_id && <Badge tone="brand" className="hidden sm:inline-flex">clip</Badge>}
                       <SeverityBadge severity={e.severity} />
-                      <div className="w-24 text-right">
+                      <div className="w-16 text-right sm:w-24">
                         {e.acknowledged_at ? <span className="text-xs text-emerald-400/80">✓ acked</span>
                           : e.alert && canOperate(user) ? <Button size="sm" variant="outline" onClick={() => ack([e.id])}><Check size={13} /> Ack</Button>
                           : !e.alert ? <span className="text-xs text-slate-600">event</span> : null}
@@ -219,7 +221,10 @@ export default function AlertsPage() {
 
       <Drawer open={!!current} onClose={() => openEvent(null)}
         title={current && <div className="flex items-center gap-2">{describe(current)} <SeverityBadge severity={current.severity} /></div>}
-        actions={current && current.alert && !current.acknowledged_at && canOperate(user) && <Button size="sm" variant="primary" onClick={() => ack([current.id])}><Check size={14} /> Acknowledge</Button>}>
+        actions={current && <>
+          <a href={`/incident/${current.id}`} target="_blank" rel="noreferrer"><Button size="sm" variant="outline"><FileText size={14} /> Incident report</Button></a>
+          {current.alert && !current.acknowledged_at && canOperate(user) && <Button size="sm" variant="primary" onClick={() => ack([current.id])}><Check size={14} /> Acknowledge</Button>}
+        </>}>
         {current && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-3 text-sm">

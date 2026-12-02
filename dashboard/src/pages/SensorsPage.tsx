@@ -1,12 +1,14 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, BatteryMedium, Compass, Footprints, Gauge, Smartphone, Timer } from "lucide-react";
-import { parseTs, TrackPoint } from "@/lib/api";
+import { Activity, BatteryMedium, Compass, Footprints, Gauge, Smartphone, Tag, Timer } from "lucide-react";
+import { ApiError, parseTs, post, TrackPoint } from "@/lib/api";
+import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { ImuPoint, useLive } from "@/lib/live";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
-import { Card, CardHeader, EmptyState, PageHeader, StatusDot } from "@/components/ui";
+import { Button, Card, CardHeader, EmptyState, Field, PageHeader, Select, StatusDot } from "@/components/ui";
 import ImuChart, { AxisChart } from "@/components/ImuChart";
 
 type Ext = ImuPoint & { activity?: string; activity_conf?: number; probs?: Record<string, number>; posture?: string; cadence_spm?: number; model?: string };
@@ -21,6 +23,35 @@ function Tilt({ o }: { o?: { alpha: number; beta: number; gamma: number } }) {
         <div className="absolute left-1/2 top-1.5 h-1 w-4 -translate-x-1/2 rounded bg-brand/70" />
       </div>
     </div>
+  );
+}
+
+const HAR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall"];
+
+/** Label the wearable's recent signal for the HAR training set (sensor branch: POST /api/sensors/{id}/label). */
+function LabelWindow({ id }: { id: number }) {
+  const [label, setLabel] = useState("walking");
+  const [secs, setSecs] = useState(10);
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    setBusy(true);
+    const end = Date.now() / 1000;
+    try {
+      await post(`/api/sensors/${id}/label`, { label, start: end - secs, end });
+      toast.success(`Saved last ${secs}s as "${titleCase(label)}"`, { description: "Added to the wearable training set." });
+    } catch (e) {
+      toast.error([404, 405].includes((e as ApiError).status) && !(e as Error).message.includes("signal") ? "Wearable labelling needs the sensor-fusion update on the server" : (e as Error).message);
+    } finally { setBusy(false); }
+  }
+  return (
+    <Card>
+      <CardHeader icon={<Tag size={16} />} title="Label recent motion" subtitle="Tell the activity model what the wearer was just doing" />
+      <div className="flex flex-wrap items-end gap-3 p-4">
+        <Field label="Activity" className="w-40"><Select value={label} onChange={(e) => setLabel(e.target.value)}>{HAR_LABELS.map((l) => <option key={l} value={l}>{titleCase(l)}</option>)}</Select></Field>
+        <Field label="Window" className="w-32"><Select value={secs} onChange={(e) => setSecs(+e.target.value)}>{[5, 10, 20, 30, 60].map((n) => <option key={n} value={n}>Last {n}s</option>)}</Select></Field>
+        <Button variant="primary" onClick={save} loading={busy}>Save sample</Button>
+      </div>
+    </Card>
   );
 }
 
@@ -49,6 +80,7 @@ function DevicePanel({ id }: { id: number }) {
     return out.slice(-12).reverse();
   }, [data]);
   const hist = useMemo(() => track.map((p) => ({ t: parseTs(p.ts).getTime(), acc: p.acc, gyro: p.gyro })), [track]);
+  const { user } = useAuth();
 
   return (
     <div className="space-y-5">
@@ -84,6 +116,8 @@ function DevicePanel({ id }: { id: number }) {
           <Tilt o={last?.orientation} />
         </Card>
       </div>
+
+      {canOperate(user) && online && <LabelWindow id={id} />}
 
       <div className="grid gap-5 xl:grid-cols-2">
         <Card><CardHeader icon={<Activity size={16} />} title="Accelerometer" subtitle="x / y / z (m/s²), live" /><div className="p-2"><AxisChart deviceId={id} kind="acc" /></div></Card>

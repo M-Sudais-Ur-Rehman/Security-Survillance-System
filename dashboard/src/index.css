@@ -49,3 +49,20 @@
 [data-sonner-toaster] [data-sonner-toast][data-type="warning"] { border-color: rgba(251,146,60,.5) !important; }
 [data-sonner-toaster] [data-sonner-toast] [data-description] { color: #94a3b8 !important; }
 [data-sonner-toaster] [data-sonner-toast] [data-button] { background: #22d3ee !important; color: #020617 !important; }
+
+/* Accessibility */
+:focus-visible { outline: 2px solid rgba(34, 211, 238, .7); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* Print / Save-as-PDF: light theme so reports are readable on paper */
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root { height: auto !important; background: #fff !important; }
+  body * { color: #0f172a !important; border-color: #cbd5e1 !important; box-shadow: none !important; text-shadow: none !important; backdrop-filter: none !important; }
+  body *:not([style*="background"]) { background: transparent !important; }
+  .recharts-cartesian-axis-tick-value, .recharts-text { fill: #334155 !important; }
+  .recharts-cartesian-grid line { stroke: #e2e8f0 !important; }
+  [data-sonner-toaster] { display: none !important; }
+}

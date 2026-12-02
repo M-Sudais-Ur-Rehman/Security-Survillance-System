@@ -6,7 +6,7 @@ import { isAdmin, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
-import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui";
+import { Badge, Button, ErrorState, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui";
 import EventItem from "@/components/EventItem";
 
 const dur = (r: Recording) => (r.ended_at ? Math.max(0, Math.round((parseTs(r.ended_at).getTime() - parseTs(r.started_at).getTime()) / 1000)) : null);
@@ -32,7 +32,7 @@ export default function RecordingsPage() {
     if (f.until) p.set("until", new Date(f.until).toISOString());
     return p.toString();
   }, [f]);
-  const { data: rows = [], reload, loading } = useApi<Recording[]>(`/api/recordings?${q}`);
+  const { data: rows = [], reload, loading, error } = useApi<Recording[]>(`/api/recordings?${q}`);
   const { data: linked = [] } = useApi<EventRow[]>(playing ? `/api/events?device_id=${playing.device_id}&since=${encodeURIComponent(new Date(parseTs(playing.started_at).getTime() - 15000).toISOString())}${playing.ended_at ? `&until=${encodeURIComponent(new Date(parseTs(playing.ended_at).getTime() + 5000).toISOString())}` : ""}&limit=50` : null, [playing?.id]);
   const name = (id: number) => devices.find((d) => d.id === id)?.name ?? `Device ${id}`;
   const totalSec = rows.reduce((n, r) => n + (dur(r) ?? 0), 0);
@@ -54,7 +54,7 @@ export default function RecordingsPage() {
         <Field label="To" className="w-52"><Input type="datetime-local" value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></Field>
       </Card>
 
-      {!loading && rows.length === 0 ? (
+      {error ? <ErrorState message={error} onRetry={reload} /> : !loading && rows.length === 0 ? (
         <EmptyState icon={<Film size={22} />} title="No recordings found">Clips are recorded automatically when an alert rule fires, or manually from the Live Wall.</EmptyState>
       ) : view === "grid" ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">

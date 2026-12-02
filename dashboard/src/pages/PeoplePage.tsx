@@ -6,7 +6,7 @@ import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
 import { cn, titleCase } from "@/lib/utils";
-import { Badge, Button, Drawer, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui";
+import { Badge, Button, ErrorState, Drawer, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui";
 import EventItem from "@/components/EventItem";
 
 const CAT_TONE: Record<string, "red" | "green" | "violet" | "slate"> = { watchlist: "red", staff: "green", vip: "violet" };
@@ -59,7 +59,7 @@ function EnrollModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
             {previews.map((u, i) => (
               <div key={u} className="group relative aspect-square overflow-hidden rounded-lg border border-line">
                 <img src={u} className="h-full w-full object-cover" />
-                <button type="button" onClick={() => setFiles(files.filter((_, j) => j !== i))} className="absolute right-1 top-1 rounded bg-black/70 p-0.5 text-white opacity-0 group-hover:opacity-100"><X size={12} /></button>
+                <button type="button" aria-label="Remove photo" onClick={() => setFiles(files.filter((_, j) => j !== i))} className="absolute right-1 top-1 rounded bg-black/70 p-0.5 text-white opacity-0 group-hover:opacity-100"><X size={12} /></button>
               </div>
             ))}
           </div>
@@ -72,7 +72,7 @@ function EnrollModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
 export default function PeoplePage() {
   const { user } = useAuth();
   const devices = useLive((s) => s.devices);
-  const { data: persons = [], reload, loading } = useApi<Person[]>("/api/persons");
+  const { data: persons = [], reload, loading, error } = useApi<Person[]>("/api/persons");
   const [cat, setCat] = useState("all");
   const [q, setQ] = useState("");
   const [enroll, setEnroll] = useState(false);
@@ -94,7 +94,7 @@ export default function PeoplePage() {
         <Tabs value={cat} onChange={setCat} tabs={[{ value: "all", label: "All", count: persons.length }, { value: "watchlist", label: "Watchlist", count: count("watchlist") }, { value: "staff", label: "Staff", count: count("staff") }, { value: "vip", label: "VIP", count: count("vip") }]} />
         <div className="relative w-64"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" /><Input className="pl-9" placeholder="Search by name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
       </div>
-      {!loading && shown.length === 0 ? (
+      {error ? <ErrorState message={error} onRetry={reload} /> : !loading && shown.length === 0 ? (
         <EmptyState icon={<UserSquare2 size={22} />} title={persons.length ? "No matches" : "No one enrolled yet"} action={canOperate(user) && !persons.length && <Button variant="primary" onClick={() => setEnroll(true)}>Enrol the first person</Button>}>
           Enrolled faces are matched on every camera in real time. Watchlist matches raise alerts.
         </EmptyState>

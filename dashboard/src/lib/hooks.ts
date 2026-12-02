@@ -6,6 +6,7 @@ import { getPrefs } from "./prefs";
 export function useApi<T>(path: string | null, deps: DependencyList = [], opts: { fallback?: T } = {}) {
   const [data, setData] = useState<T | undefined>(opts.fallback);
   const [loading, setLoading] = useState(!!path);
+  useEffect(() => { if (!path) setLoading(false); }, [path]);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
   const load = useCallback(async () => {

@@ -41,7 +41,7 @@ function PairModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
         </div>
         <div className="flex w-full items-center gap-2 rounded-lg border border-line bg-bg-soft px-3 py-2">
           <code className="flex-1 truncate text-left text-xs text-slate-300">{url}</code>
-          <button onClick={() => { navigator.clipboard?.writeText(url); toast.success("Link copied"); }} className="text-slate-400 hover:text-brand"><Copy size={15} /></button>
+          <button aria-label="Copy link" onClick={() => { navigator.clipboard?.writeText(url); toast.success("Link copied"); }} className="text-slate-400 hover:text-brand"><Copy size={15} /></button>
         </div>
         <ol className="w-full list-decimal space-y-1 pl-5 text-left text-sm text-slate-400">
           <li>Connect the phone to the same Wi-Fi as this server.</li>
@@ -64,6 +64,7 @@ export default function DevicesPage() {
   const frameStats = useLive((s) => s.frameStats);
   const imu = useLive((s) => s.imu);
   const gps = useLive((s) => s.gps);
+  const wearable = useLive((s) => s.wearable);
   const { needsHost } = useServerInfo();
   const [prefs] = usePrefs();
   const [adding, setAdding] = useState(false);
@@ -130,6 +131,16 @@ export default function DevicesPage() {
                     <div key={k} className="bg-bg-panel px-2 py-2"><div className="text-[10px] uppercase tracking-wider text-slate-500">{k}</div><div className="truncate text-sm text-slate-200">{v}</div></div>
                   ))}
                 </div>
+                {on && (wearable[d.id]?.visibility === "hidden" || wearable[d.id]?.imu_live === false) && (
+                  <div className="flex items-center gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">
+                    <TriangleAlert size={13} /> Phone app in background: falls are not covered{wearable[d.id]?.reason ? ` (${wearable[d.id]!.reason})` : ""}
+                  </div>
+                )}
+                {on && wearable[d.id]?.errors && Object.keys(wearable[d.id]!.errors!).length > 0 && (
+                  <div className="border-b border-red-500/20 bg-red-500/10 px-4 py-1.5 text-xs text-red-200">
+                    {Object.entries(wearable[d.id]!.errors!).map(([k, v]) => `${k.toUpperCase()}: ${v}`).join(" · ")}
+                  </div>
+                )}
                 <div className="flex items-center gap-2 px-4 py-2.5 text-xs text-slate-500">
                   <span className="flex-1 truncate">{on ? (h ? `Health: ${h.state}${h.latency_ms != null ? ` · ${h.latency_ms} ms` : ""}` : "Streaming") : d.last_seen ? `Last seen ${timeAgo(d.last_seen)}` : "Never connected"}</span>
                   {last?.battery != null && <span>🔋 {Math.round(last.battery * (last.battery <= 1 ? 100 : 1))}%</span>}

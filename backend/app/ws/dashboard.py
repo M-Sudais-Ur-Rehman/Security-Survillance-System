@@ -6,6 +6,7 @@ Client sends : {"type":"subscribe","device_ids":[1,2]}   (empty/null = all devic
 """
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 
+from .. import audit
 from ..db import SessionLocal
 from ..deps import ROLE_LEVEL, user_from_token
 from ..services.hub import hub
@@ -33,6 +34,9 @@ async def dashboard_ws(ws: WebSocket, token: str):
             elif data.get("type") == "record" and ROLE_LEVEL[user.role] >= ROLE_LEVEL["operator"]:
                 pipe = manager.pipelines.get(int(data["device_id"]))
                 if pipe:
+                    audit.record(f"recording.{'start' if data.get('action') == 'start' else 'stop'}", user_id=user.id,
+                                 username=user.username, method="WS", path="/ws/dashboard",
+                                 detail=f"device {data['device_id']}")
                     if data.get("action") == "start":
                         pipe.recorder.start("manual")
                     else:

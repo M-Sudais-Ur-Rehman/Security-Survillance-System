@@ -41,7 +41,10 @@ export interface LiveState {
   links: Record<string, FusionLink>;
   fallChecks: Record<number, FallCheck>;
   sensorState: Record<number, Record<string, unknown>>;
+  wearable: Record<number, WearableStatus>;
 }
+/** wearable_status WS message (sensor thread): e.g. the phone page went to the background. */
+export interface WearableStatus { device_id: number; imu_live?: boolean; visibility?: "visible" | "hidden"; reason?: string; errors?: Record<string, string> }
 /** camera_health WS message (camera-reliability thread). */
 export interface CameraHealth { device_id: number; state: "ok" | "degraded" | "stalled" | "offline"; fps_in?: number; fps_proc?: number; latency_ms?: number; dropped?: number; reconnects?: number; brightness?: number; low_light?: boolean }
 /** fusion_link WS message (sensor thread): a wearable matched to a camera track. */
@@ -55,7 +58,7 @@ type Listener = () => void;
 class LiveStore {
   state: LiveState = {
     connected: false, devices: [], devicesLoaded: false, online: new Set(), gps: {}, imu: {}, events: [], frameStats: {}, unseenAlerts: 0,
-    health: {}, links: {}, fallChecks: {}, sensorState: {},
+    health: {}, links: {}, fallChecks: {}, sensorState: {}, wearable: {},
   };
   listeners = new Set<Listener>();
   frameSubs = new Map<number, Set<(f: FrameMsg) => void>>();
@@ -173,6 +176,9 @@ class LiveStore {
       case "event":
       case "alert":
         this.ingestEvent(m.event, m.type === "alert");
+        break;
+      case "wearable_status":
+        this.set({ wearable: { ...s.wearable, [m.device_id]: { ...(s.wearable[m.device_id] || {}), ...m } as WearableStatus } });
         break;
       case "camera_health":
         this.set({ health: { ...s.health, [m.device_id]: m as CameraHealth } });

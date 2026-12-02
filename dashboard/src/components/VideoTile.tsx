@@ -157,14 +157,14 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
           ) : null}
           <div className="ml-auto flex items-center gap-1 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
             {canOperate(user) && isOnline && (
-              <button onClick={toggleRec} title={recording ? "Stop recording" : "Start recording"}
+              <button onClick={toggleRec} title={recording ? "Stop recording" : "Start recording"} aria-label={recording ? "Stop recording" : "Start recording"}
                 className={cn("grid h-7 w-7 place-items-center rounded-md backdrop-blur", recording ? "bg-red-600 text-white" : "bg-white/10 text-white hover:bg-white/20")}>
                 {recording ? <Square size={12} fill="currentColor" /> : <Circle size={12} fill="#ef4444" className="text-red-500" />}
               </button>
             )}
-            <button onClick={snapshot} title="Snapshot" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Camera size={14} /></button>
-            {onExpand && <button onClick={onExpand} title="Focus" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Expand size={14} /></button>}
-            <button onClick={fullscreen} title="Fullscreen" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20">{fs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
+            <button onClick={snapshot} title="Snapshot" aria-label="Snapshot" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Camera size={14} /></button>
+            {onExpand && <button onClick={onExpand} title="Focus" aria-label="Focus" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Expand size={14} /></button>}
+            <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20">{fs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
           </div>
         </div>
       </div>

@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .. import audit
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import User
@@ -13,10 +14,14 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.post("/login", response_model=TokenOut)
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.username == form.username))
+    ip = request.client.host if request.client else None
     if not user or not user.is_active or not verify_password(form.password, user.password_hash):
+        audit.record("auth.login_failed", username=form.username[:64], method="POST", path="/api/auth/login",
+                     status=401, ip=ip)
         raise HTTPException(401, "Wrong username or password")
+    audit.record("auth.login", user_id=user.id, username=user.username, method="POST", path="/api/auth/login", ip=ip)
     return TokenOut(access_token=create_access_token(user.id, user.role), user=UserOut.model_validate(user))
 
 
