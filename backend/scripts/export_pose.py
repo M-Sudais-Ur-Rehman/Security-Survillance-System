@@ -22,7 +22,6 @@ import numpy as np
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
-MODELS = BACKEND / "models"
 
 
 def bench(model_path: str, device: str, imgsz: int, n: int = 50) -> float:
@@ -57,7 +56,9 @@ def main() -> None:
     ap.add_argument("--device", default="auto", help="device for the benchmark: auto | directml | cuda | rocm | cpu")
     ap.add_argument("--bench-only", action="store_true")
     args = ap.parse_args()
-    MODELS.mkdir(exist_ok=True)
+    from app.config import settings
+
+    MODELS = settings.models_dir  # MODELS_DIR from .env (default backend/models)
 
     if args.bench_only:
         bench(args.model, args.device, args.imgsz)
