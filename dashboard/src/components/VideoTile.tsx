@@ -8,7 +8,8 @@ const ALERT_ACTIONS = new Set(["falling", "lying", "punching", "running", "hands
 
 export default function VideoTile({ deviceId, name }: { deviceId: number; name: string }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const { onFrame, send } = useLive();
+  const { onFrame, send, health } = useLive();
+  const h = health[deviceId];
   const { user } = useAuth();
   const [info, setInfo] = useState<{ people: number; latency: number; recording: boolean }>({ people: 0, latency: 0, recording: false });
 
@@ -24,7 +25,14 @@ export default function VideoTile({ deviceId, name }: { deviceId: number; name: 
       for (const d of f.detections) {
         const [x1, y1, x2, y2] = [d.bbox[0] * f.width, d.bbox[1] * f.height, d.bbox[2] * f.width, d.bbox[3] * f.height];
         const color = d.person_id ? "#f59e0b" : ALERT_ACTIONS.has(d.action) ? "#ef4444" : "#22c55e";
-        ctx.strokeStyle = color; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.strokeStyle = color;
+        ctx.setLineDash(d.source === "face" ? [6, 4] : []);  // dashed = face-only track (body out of frame)
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+        ctx.setLineDash([]);
+        if (d.face_bbox) {
+          const [a, b, c2, e] = [d.face_bbox[0] * f.width, d.face_bbox[1] * f.height, d.face_bbox[2] * f.width, d.face_bbox[3] * f.height];
+          ctx.strokeStyle = d.person_id ? "#f59e0b" : "#a78bfa"; ctx.lineWidth = 1; ctx.strokeRect(a, b, c2 - a, e - b); ctx.lineWidth = 2;
+        }
         const label = `#${d.track_id} ${d.action}${d.person_name ? " · " + d.person_name : ""}`;
         ctx.fillStyle = color; ctx.fillRect(x1, y1 - 18, ctx.measureText(label).width + 8, 18);
         ctx.fillStyle = "#000"; ctx.fillText(label, x1 + 4, y1 - 4);
@@ -49,6 +57,14 @@ export default function VideoTile({ deviceId, name }: { deviceId: number; name: 
       <div className="tile-head">
         <b>{name}</b>
         <span>{info.people} people · {info.latency} ms</span>
+        {h && (
+          <span className={`health ${h.state}`} title={[
+            `${h.fps_in} fps in, ${h.fps_proc} fps analysed`, `latency ${h.latency_ms ?? "-"} ms, model ${h.infer_ms ?? "-"} ms`,
+            `${h.width}x${h.height}, ${h.kbps} kb/s, dropped ${h.dropped}, reconnects ${h.reconnects}`,
+            h.problems.length ? `problems: ${h.problems.join(", ")}` : "", h.last_error ? `last error: ${h.last_error}` : ""].filter(Boolean).join("\n")}>
+            {h.state}{h.low_light ? " · low light" : ""} · {h.fps_in}/{h.fps_proc} fps
+          </span>
+        )}
         {info.recording && <span className="rec">● REC</span>}
         {canOperate(user) && <button onClick={toggleRec}>{info.recording ? "Stop rec" : "Record"}</button>}
       </div>

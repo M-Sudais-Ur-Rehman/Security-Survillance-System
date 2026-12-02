@@ -5,8 +5,15 @@ import { getToken } from "./api";
 export interface DetectionMsg {
   track_id: number; bbox: [number, number, number, number]; conf: number; action: string;
   person_id: number | null; person_name: string | null; keypoints?: [number, number, number][];
+  source?: "body" | "face"; face_bbox?: [number, number, number, number]; face_quality?: number | null; face_score?: number;
 }
-export interface FrameMsg { type: "frame"; device_id: number; ts: number; jpeg: string; width: number; height: number; detections: DetectionMsg[]; recording: boolean; latency_ms: number }
+export interface FrameMsg { type: "frame"; device_id: number; ts: number; jpeg: string; width: number; height: number; detections: DetectionMsg[]; recording: boolean; latency_ms: number; det_age_ms?: number }
+// Broadcast ~1/s per camera by the backend (app/camera/stats.py)
+export interface CameraHealth {
+  type: "camera_health"; device_id: number; name?: string; kind: string; state: "ok" | "degraded" | "stalled" | "offline"; problems: string[];
+  fps_in: number; fps_proc: number; target_fps: number; kbps: number; latency_ms: number | null; infer_ms: number | null; rtt_ms: number | null;
+  dropped: number; reconnects: number; last_error: string | null; width: number; height: number; brightness: number | null; low_light: boolean;
+}
 export interface LiveEvent {
   id: number; ts: string; device_id: number; category: string; event_type: string; severity: string;
   track_id: number | null; person_id: number | null; confidence: number | null; lat: number | null; lon: number | null;
@@ -21,6 +28,7 @@ interface LiveCtx {
   gps: Record<number, GpsPoint[]>;
   imu: Record<number, ImuPoint[]>;
   events: LiveEvent[];
+  health: Record<number, CameraHealth>;
   onFrame: (deviceId: number, cb: (f: FrameMsg) => void) => () => void;
   send: (msg: object) => void;
 }
@@ -33,6 +41,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const [gps, setGps] = useState<Record<number, GpsPoint[]>>({});
   const [imu, setImu] = useState<Record<number, ImuPoint[]>>({});
   const [events, setEvents] = useState<LiveEvent[]>([]);
+  const [health, setHealth] = useState<Record<number, CameraHealth>>({});
   const frameSubs = useRef(new Map<number, Set<(f: FrameMsg) => void>>());
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -50,6 +59,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         switch (m.type) {
           case "hello": setOnline(new Set(m.online_devices)); break;
           case "frame": frameSubs.current.get(m.device_id)?.forEach((cb) => cb(m)); break;
+          case "camera_health": setHealth((h) => ({ ...h, [m.device_id]: m })); break;
           case "device_status":
             setOnline((s) => { const n = new Set(s); m.online ? n.add(m.device_id) : n.delete(m.device_id); return n; });
             break;
@@ -81,7 +91,7 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   };
   const send = (msg: object) => wsRef.current?.readyState === 1 && wsRef.current.send(JSON.stringify(msg));
 
-  return <Ctx.Provider value={{ connected, online, gps, imu, events, onFrame, send }}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={{ connected, online, gps, imu, events, health, onFrame, send }}>{children}</Ctx.Provider>;
 }
 
 export const useLive = () => useContext(Ctx);

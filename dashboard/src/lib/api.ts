@@ -1,7 +1,11 @@
 // Thin REST client. Token is stored in localStorage and sent as a Bearer header.
 export type Role = "admin" | "operator" | "viewer";
 export interface User { id: number; username: string; role: Role; is_active: boolean }
-export interface Device { id: number; name: string; token: string; last_seen: string | null; last_lat: number | null; last_lon: number | null; online: boolean }
+export interface Device {
+  id: number; name: string; token: string; last_seen: string | null; last_lat: number | null; last_lon: number | null; online: boolean;
+  kind: "phone" | "usb" | "rtsp" | "http" | "file"; source: string | null; enabled: boolean; state: "ok" | "degraded" | "stalled" | "offline";
+}
+export interface ServerInfo { lan_ips: string[]; port: number; scheme: string; phone_base_url: string; sensor_page: string }
 export interface EventRow {
   id: number; ts: string; device_id: number | null; category: string; type: string; severity: string;
   track_id: number | null; person_id: number | null; confidence: number | null; lat: number | null; lon: number | null;

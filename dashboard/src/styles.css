@@ -49,3 +49,9 @@ code { font-size: 12px; color: #93c5fd; word-break: break-all; }
 .map-page { height: 100vh; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .person { display: flex; flex-direction: column; gap: 4px; } .person img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+
+.health { padding: 2px 8px; border-radius: 999px; font-size: 11px; color: #fff !important; }
+.health.ok { background: #15803d; } .health.degraded { background: #b45309; } .health.stalled { background: #b91c1c; } .health.offline { background: #475569; }
+.qr { background: #fff; padding: 6px; border-radius: 8px; width: 132px; }
+.qr svg { width: 120px; height: 120px; display: block; }
+.preview { max-width: 240px; border-radius: 8px; display: block; margin-top: 6px; }
