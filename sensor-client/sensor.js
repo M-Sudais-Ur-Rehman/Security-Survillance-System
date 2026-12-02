@@ -23,10 +23,8 @@
     stopped = false;
     const useCam = $("useCam").checked && role() !== "wearable";
 
-    // iOS 13+: motion permission must be requested from a user gesture
-    if ($("useImu").checked && typeof DeviceMotionEvent?.requestPermission === "function") {
-      try { await DeviceMotionEvent.requestPermission(); } catch (e) { console.warn(e); }
-    }
+    // iOS 13+: motion permission must be requested from this user gesture (the Start button)
+    await Wearable.requestPermissions({ imu: $("useImu").checked });
     if (useCam) {
       stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: $("facing").value, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false,

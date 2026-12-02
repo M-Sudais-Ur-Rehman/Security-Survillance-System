@@ -46,6 +46,10 @@ CORR_HITS = 3
 BIN_S = 0.5
 MAX_CAMERA_DISTANCE_M = 80.0
 CAMERA_FALL_ACTIONS = {"falling"}
+SWITCH_MARGIN = 0.1  # a motion link only moves to another track that correlates clearly better
+MAX_LAG_BINS = 2  # +-1 s of clock / latency tolerance in motion matching
+ID_SWITCH_S = 3.0  # a new track within this time ...
+ID_SWITCH_DIST = 0.6  # ... and this many body heights of where the linked track vanished inherits the link
 
 
 @dataclass
@@ -165,6 +169,7 @@ class FusionEngine:
         for link in self.links.values():
             if link.camera_id == camera_id and link.track_id in live:
                 link.last_seen = now
+        msgs += self._recover_id_switch(cam, dets, live, now)
         msgs += self._expire(now)
 
         # camera falls
@@ -256,12 +261,51 @@ class FusionEngine:
             if score >= cur.score:
                 cur.score, cur.method = score, method
             return []
-        if cur and cur.score > score and now - cur.last_seen < LINK_TTL_S:
-            return []  # keep the stronger existing link while it is alive
+        if cur and now - cur.last_seen < LINK_TTL_S:
+            if cur.score > score:
+                return []  # keep the stronger existing link while it is alive
+            if method == "motion" and cur.method == "motion" and score < cur.score + SWITCH_MARGIN:
+                return []  # hysteresis: do not flip between two similar-looking tracks
+        msgs: list[dict] = []
+        # one wearer per track: the stronger claim wins
+        other = self.link_for_track(camera_id, track_id)
+        if other and other.wearable_id != w.device_id:
+            if other.score >= score and now - other.last_seen < LINK_TTL_S:
+                return []
+            msgs.append(self.links.pop(other.wearable_id).to_msg(linked=False))
         link = Link(w.device_id, camera_id, track_id, method, score, now, now, w.person_id)
         self.links[w.device_id] = link
         log.info("wearable %s linked to camera %s track %s (%s %.2f)", w.device_id, camera_id, track_id, method, score)
-        return [link.to_msg()]
+        return msgs + [link.to_msg()]
+
+    def _recover_id_switch(self, cam: CameraInfo, dets: list[Detection], live: set[int], now: float) -> list[dict]:
+        """The tracker sometimes gives a person a new ID after an occlusion. If a linked track vanished
+        and a brand-new track starts where it was last seen, move the link instead of losing it."""
+        msgs = []
+        for link in list(self.links.values()):
+            if link.camera_id != cam.device_id or link.track_id in live or now - link.last_seen > ID_SWITCH_S:
+                continue
+            q = cam.tracks.get(link.track_id)
+            if not q:
+                continue
+            _, lx, ly, *_ = q[-1]
+            best = None
+            for d in dets:
+                nq = cam.tracks.get(d.track_id)
+                if d.track_id == link.track_id or not nq or nq[0][0] < link.last_seen - 0.5 or len(nq) > 10:
+                    continue  # only tracks that started after the linked one disappeared
+                if self.link_for_track(cam.device_id, d.track_id):
+                    continue
+                _, nx, ny, *_ = nq[0]
+                dist = math.hypot(nx - lx, ny - ly)  # in body heights
+                if dist < ID_SWITCH_DIST and (best is None or dist < best[0]):
+                    best = (dist, d.track_id)
+            if best:
+                msgs.append(link.to_msg(linked=False))
+                link.track_id, link.last_seen = best[1], now
+                link.score = round(link.score * 0.95, 3)
+                msgs.append({**link.to_msg(), "reason": "track_id_switch"})
+        return msgs
 
     def _expire(self, now: float) -> list[dict]:
         msgs = []
@@ -340,11 +384,8 @@ class FusionEngine:
                     continue
                 for tid, q in cam.tracks.items():
                     sp = _track_speed(q, bins)
-                    ok = ~np.isnan(wb) & ~np.isnan(sp)
-                    if ok.sum() < 12 or np.std(wb[ok]) < 0.02 or np.std(sp[ok]) < 0.05:
-                        continue
-                    r = float(np.corrcoef(wb[ok], sp[ok])[0, 1])
-                    if not math.isnan(r):
+                    r = _lagged_corr(wb, sp)
+                    if r is not None:
                         scores.append((r, cam.device_id, tid))
             if not scores:
                 continue
@@ -361,6 +402,23 @@ class FusionEngine:
 
     def links_json(self) -> list[dict]:
         return [link.to_msg() for link in self.links.values()]
+
+
+def _lagged_corr(wb: np.ndarray, sp: np.ndarray, max_lag: int = MAX_LAG_BINS) -> float | None:
+    """Best Pearson r over small time shifts, so residual clock offset / camera latency
+    (up to about a second) between the wearable and the camera does not hide a match."""
+    best = None
+    n = len(wb)
+    for lag in range(-max_lag, max_lag + 1):
+        a = wb[max(0, lag):n + min(0, lag)]
+        b = sp[max(0, -lag):n - max(0, lag)]
+        ok = ~np.isnan(a) & ~np.isnan(b)
+        if ok.sum() < 12 or np.std(a[ok]) < 0.02 or np.std(b[ok]) < 0.05:
+            continue
+        r = float(np.corrcoef(a[ok], b[ok])[0, 1])
+        if not math.isnan(r) and (best is None or r > best):
+            best = r
+    return best
 
 
 def _track_speed(q: deque, bins: np.ndarray) -> np.ndarray:

@@ -31,3 +31,4 @@ details.collect select, details.collect button { width: 100%; margin-top: 8px; }
 .overlay-box p { font-size: 18px; }
 button.ok { background: #16a34a; font-size: 24px; padding: 24px 48px; margin-top: 16px; }
 .toast { position: fixed; left: 16px; right: 16px; bottom: 20px; background: #0b1220; border: 1px solid #334155; padding: 12px 14px; border-radius: 10px; text-align: center; z-index: 20; }
+.banner { position: fixed; top: 0; left: 0; right: 0; background: #b45309; color: white; padding: 10px 14px; font-size: 14px; z-index: 30; }

@@ -120,3 +120,33 @@ def test_unrelated_far_wearer_not_matched():
     eng.observe_wearable_events(5, [DetectedEvent("imu", "fall", 0.9, data={"t_impact": T0})], 0.0, now=T0 + 2)
     fused, _ = eng.observe_camera(10, [det(3, 100)], [DetectedEvent("anomaly", "fall", 0.8, 3)], now=T0 + 3)
     assert fused == []
+
+
+def test_motion_link_tolerates_clock_lag():
+    eng = FusionEngine()
+    lagged = FakeWearer(lambda t: walking(t - 0.8))  # wearable timestamps 0.8 s late
+    eng.register_wearable(WearableInfo(5, "Guard A", motion=lagged.motion))
+    simulate(eng, lagged)
+    assert eng.links[5].track_id == 1
+
+
+def test_one_wearer_per_track():
+    eng = FusionEngine()
+    eng.register_wearable(WearableInfo(5, "A", person_id=7))
+    eng.register_wearable(WearableInfo(6, "B"))
+    eng.observe_camera(10, [det(3, 100, person_id=7)], [], now=T0)
+    eng.set_manual_link(6, 10, 3)  # operator overrides: manual (1.0) beats face (0.95)
+    _, msgs = eng.observe_camera(10, [det(3, 100, person_id=7)], [], now=T0 + 1)
+    assert eng.links[6].track_id == 3 and 5 not in eng.links
+    assert {(m["wearable_id"], m["linked"]) for m in msgs} == {(5, False), (6, True)}
+
+
+def test_link_survives_tracker_id_switch():
+    eng = FusionEngine()
+    eng.register_wearable(WearableInfo(5, "A", person_id=7))
+    eng.observe_camera(10, [det(3, 100, person_id=7), det(4, 400)], [], now=T0)
+    eng.observe_camera(10, [det(3, 104), det(4, 400)], [], now=T0 + 0.2)
+    eng.observe_camera(10, [det(4, 400)], [], now=T0 + 0.4)  # occluded
+    _, msgs = eng.observe_camera(10, [det(9, 110), det(4, 400)], [], now=T0 + 1.0)  # re-appears as track 9
+    assert eng.links[5].track_id == 9
+    assert any(m.get("reason") == "track_id_switch" for m in msgs)

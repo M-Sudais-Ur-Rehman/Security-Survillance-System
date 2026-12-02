@@ -123,3 +123,27 @@ def test_gps_geofence_route_flow(client):
     trail = client.get(f"/api/sensors/{dev['id']}/track").json()
     assert isinstance(trail, list)
     assert client.get("/api/sensors/models").json()["har"]["backend"] in ("heuristic", "onnx")
+
+
+def test_background_tab_and_signal_loss(client, monkeypatch):
+    import app.services.wearable as wearable
+    monkeypatch.setattr(wearable, "IMU_LOSS_S", 1.0)
+    dev = client.post("/api/devices", json={"name": "Pocket phone"}).json()
+    with client.websocket_connect(f"/ws/dashboard?token={client.jwt}") as dash, \
+            client.websocket_connect(f"/ws/sensor?token={dev['token']}") as phone:
+        phone.receive_json()
+        phone.send_json({"type": "hello", "role": "wearable"})
+        s = ImuSynth(seed=4)
+        s.t = time.time() - 5
+        send_imu(phone, s.generate("standing", 4))
+        phone.send_json({"type": "sensor_error", "sensor": "gps", "error": "permission denied"})
+        err = receive_until(dash, lambda m: m["type"] == "wearable_status" and "errors" in m)
+        assert err["errors"] == {"gps": "permission denied"}
+        phone.send_json({"type": "visibility", "state": "hidden"})
+        receive_until(dash, lambda m: m["type"] == "wearable_status" and m.get("visibility") == "hidden")
+        lost = receive_until(dash, lambda m: m["type"] in ("alert", "event")
+                             and m["event"]["event_type"] == "wearable_signal_lost", limit=50)
+        assert lost["event"]["data"]["reason"] == "app in background or screen locked"
+        send_imu(phone, s.generate("standing", 1))
+        back = receive_until(dash, lambda m: m["type"] == "wearable_status" and m.get("imu_live") is True)
+        assert back["device_id"] == dev["id"]

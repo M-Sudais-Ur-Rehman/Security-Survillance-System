@@ -58,6 +58,13 @@ flowchart LR
 * **After a fall** the wearer's phone vibrates and shows **"I'm OK"** for `FALL_CHECK_SECONDS`
   (30 s). Pressing it logs `fall_cancelled`. With no answer and no recovery (walking again, or
   standing for 5 s) the server raises `fall_no_recovery` (critical) after 30 s.
+* **Stream loss**: browsers pause motion sensors when the page is in the background or the screen
+  locks. The phone reports `visibility` changes, re-acquires the screen wake lock when it returns,
+  and shows a banner. If a connected wearable sends no motion data for 15 s the server raises
+  `imu/wearable_signal_lost` (medium) with the reason, so operators know falls are not covered.
+* **Permissions**: the iOS motion permission is requested from the Start tap; denied permissions,
+  non-HTTPS pages and silent sensors (no events in 3 s) are shown to the wearer with how to fix
+  them and reported to the dashboard as `sensor_error`.
 * **SOS**: hold the red button for 1.5 s on the phone (or the ESP32 button) → `imu/sos`, critical,
   never de-duplicated.
 
@@ -75,6 +82,11 @@ flowchart LR
 * **Routes** (`/api/routes`): a polyline with a corridor width; `route_deviation` when the wearer
   leaves it and `route_rejoined` when back.
 * **Speeding** (`GPS_SPEED_LIMIT_MPS`, off by default) and **GPS lost** (no fix for 60 s while online).
+* **Indoor drift suppression**: indoors GPS wanders by tens of metres around a seated person. When
+  the wearable reports a static posture with near-zero motion energy (and always for fixed camera
+  nodes), the filter applies a zero-velocity update and down-weights fixes, so the dot stays put and
+  no false zone exits, route deviations or odometer metres are produced. A clear Doppler speed above
+  2 m/s overrides the hint (a seated passenger in a moving vehicle).
 
 ## 4. Camera ⇄ wearable fusion (`app/services/fusion.py`)
 
@@ -86,7 +98,11 @@ flowchart LR
 | face | the device's wearer (`person_id`) is recognised on the track | 0.95 |
 | motion | the wearer's motion energy correlates (Pearson r ≥ 0.6, margin ≥ 0.15 over the next track, 3 checks in a row) with the track's speed over 20 s, on a camera within 80 m (GPS) | r |
 
-Links expire 10 s after the track disappears. Linked tracks carry `wearable_id` / `wearer_name` in
+Robustness rules: motion matching searches ±1 s of time shift (residual clock offset, camera
+latency); a motion link only switches to another track that correlates at least 0.1 better; a track
+can carry only one wearer (the stronger claim wins, manual > face > motion); and when the tracker
+re-numbers a person after an occlusion, a new track starting within 0.6 body heights of where the
+linked one vanished (within 3 s) inherits the link. Links expire 10 s after the track disappears. Linked tracks carry `wearable_id` / `wearer_name` in
 the frame detections so the dashboard can label them.
 
 **Cross-confirmation**:
@@ -110,6 +126,8 @@ Phone → server (text frames): existing `hello`, `gps`, `imu`, `ping`, plus
 {"type": "fall_ok", "event_id": 42}
 {"type": "label", "label": "walking"}        // start recording training data; {"label": null} stops
 {"type": "battery", "level": 0.82, "charging": false}
+{"type": "visibility", "state": "hidden"}     // page backgrounded / screen locked ("visible" on return)
+{"type": "sensor_error", "sensor": "imu", "error": "motion permission denied"}
 ```
 
 Server → phone: `fall_check {event_id, seconds}`, `activity {activity, conf, steps, posture}` (1 Hz),
@@ -130,9 +148,11 @@ Server → dashboard (all fields additive):
  "method": "face", "linked": true}
 {"type": "fall_check", "device_id": 3, "event_id": 42, "deadline_ts": 1764690030.0}
 {"type": "fall_check_result", "device_id": 3, "event_id": 42, "ok": true}
+{"type": "wearable_status", "device_id": 3, "imu_live": false, "visibility": "hidden",
+ "reason": "app in background or screen locked", "errors": {"gps": "permission denied"}}
 ```
 
-New event types (category / type): `imu` fall, fall_no_recovery, fall_cancelled, device_dropped, sos;
+New event types (category / type): `imu` fall, fall_no_recovery, fall_cancelled, device_dropped, sos, wearable_signal_lost;
 `anomaly` camera_moved; `geofence` enter, exit, dwell, breach; `gps` loitering, route_deviation,
 route_rejoined, speeding, gps_lost; `fusion` fall_confirmed, fall_disputed, running_confirmed.
 Alert rules can target these with `kind` = the category and `target` = the type.

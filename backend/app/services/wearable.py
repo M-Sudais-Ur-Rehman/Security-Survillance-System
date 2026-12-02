@@ -29,6 +29,7 @@ from .hub import hub
 
 log = logging.getLogger(__name__)
 ROLES = {"camera", "wearable", "both"}
+IMU_LOSS_S = 15.0
 DATA_LABELS = set(LABELS) | {"other"}
 
 _config_version = 0
@@ -72,6 +73,9 @@ class SensorNode:
         self.last_reload = 0.0
         self.label: tuple[str, float] | None = None  # (label, device start t) while recording
         self.fall_checks: dict[int, float] = {}  # event id -> deadline
+        self.visibility = "visible"
+        self.signal_lost = False
+        self.sensor_errors: dict[str, str] = {}
         self._load_device()
         self._register_fusion()
         self.task = asyncio.create_task(self._loop())
@@ -160,16 +164,42 @@ class SensorNode:
             self.offsets.append(now - float(samples[-1]["t"]) / 1000.0)
         except (KeyError, TypeError, ValueError):
             pass
+        if self.signal_lost:
+            self.signal_lost = False
+            await hub.broadcast({"type": "wearable_status", "device_id": self.device_id, "imu_live": True,
+                                 "visibility": self.visibility}, self.device_id)
         events = self.imu.add(samples)
         if events:
             await self._handle_imu_events(events)
+        self._update_still_hint(now)
         # ~5 Hz to dashboards, paced on the device clock so replayed / bursty batches still stream
         dev_t = self.imu.last_t
         if dev_t is not None and abs(dev_t - self.last_broadcast) >= 0.2:
             self.last_broadcast = dev_t
             await hub.broadcast(self.imu_message(), self.device_id)
 
+    def _update_still_hint(self, now: float) -> None:
+        """Tell the GPS filter when the wearer is not moving (indoor drift suppression)."""
+        if self.role == "camera":
+            self.gps.set_still(True, now)  # a fixed camera never moves
+            return
+        energy = [e for _, e in list(self.imu.motion_series)[-6:]]
+        still = (self.imu.tracker.label in ("standing", "sitting", "lying") and len(energy) >= 4
+                 and max(energy) < 0.05)
+        self.gps.set_still(still, now)
+
     async def on_message(self, kind: str, msg: dict) -> None:
+        if kind == "visibility":
+            # the phone page went to the background / screen locked: browsers pause motion sensors
+            self.visibility = "hidden" if msg.get("state") == "hidden" else "visible"
+            await hub.broadcast({"type": "wearable_status", "device_id": self.device_id, "visibility": self.visibility,
+                                 "imu_live": time.time() - self.last_imu_rx < 3}, self.device_id)
+            return
+        if kind == "sensor_error":
+            self.sensor_errors[str(msg.get("sensor", "unknown"))[:16]] = str(msg.get("error", ""))[:200]
+            await hub.broadcast({"type": "wearable_status", "device_id": self.device_id,
+                                 "errors": self.sensor_errors}, self.device_id)
+            return
         if kind == "sos":
             lat, lon = self.position() or (None, None)
             await self.emit([DetectedEvent("imu", "sos", 1.0, person_id=self.person_id,
@@ -263,6 +293,17 @@ class SensorNode:
         # wearable went quiet while a fall is open: still escalate on schedule
         if self.imu.fall_open and now - self.last_imu_rx > 5:
             events += self.imu._post_fall(self.imu.last_t + (now - self.last_imu_rx) if self.imu.last_t else now)
+        # the wearable stopped streaming motion while still connected (app backgrounded, screen locked,
+        # permission revoked): a fall would go unnoticed, so tell the operators
+        if (self.role != "camera" and self.last_imu_rx and not self.signal_lost
+                and now - self.last_imu_rx > IMU_LOSS_S):
+            self.signal_lost = True
+            reason = "app in background or screen locked" if self.visibility == "hidden" else "no motion data"
+            events.append(DetectedEvent("imu", "wearable_signal_lost", 0.9, person_id=self.person_id, data={
+                "seconds": round(now - self.last_imu_rx), "reason": reason, "wearer": self.person_name or self.name,
+                "fall_open": bool(self.imu.fall_open)}))
+            await hub.broadcast({"type": "wearable_status", "device_id": self.device_id, "imu_live": False,
+                                 "visibility": self.visibility, "reason": reason}, self.device_id)
         if events:
             lat, lon = self.position() or (None, None)
             await self.emit(events, lat, lon)
@@ -309,6 +350,7 @@ class SensorNode:
                 "gps": st.to_msg() if st else None, "odometer_m": round(self.gps.odometer_m, 1),
                 "imu": self.imu_message() if self.imu.n else None,
                 "fall_open": bool(self.imu.fall_open and not self.imu.fall_open.get("ok")),
+                "visibility": self.visibility, "signal_lost": self.signal_lost, "sensor_errors": self.sensor_errors,
                 "clock_offset_s": round(self.offset, 3)}
 
     def close(self) -> None:

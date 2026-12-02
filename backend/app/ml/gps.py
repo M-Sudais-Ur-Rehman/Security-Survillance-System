@@ -139,6 +139,15 @@ class GpsAnalyzer:
         self.recent: deque[tuple[float, float, float]] = deque(maxlen=600)  # t, x, y (filtered)
         self.speeding = False
         self.odometer_m = 0.0
+        self.still_until = 0.0  # zero-velocity hint from the wearable IMU (server time)
+
+    def set_still(self, still: bool, now: float, hold_s: float = 3.0) -> None:
+        """Wearable says the wearer is not moving (standing / sitting / lying, low motion energy).
+
+        Indoors GPS wanders by tens of metres while a person sits still; with this hint the filter
+        holds position (zero-velocity update) instead of following the drift, which also prevents
+        false zone exits, route deviations and broken loitering detection."""
+        self.still_until = now + hold_s if still else 0.0
 
     # ---------- configuration ----------
     def set_zones(self, zones: list[Zone]) -> None:
@@ -169,6 +178,11 @@ class GpsAnalyzer:
         acc = float(msg.get("accuracy") or 20.0)
         acc = max(acc, 3.0)
         t = float(msg["t"]) / 1000.0 if msg.get("t") else (now or 0.0)
+        dev_speed = msg.get("speed")
+        # a seated wearer in a vehicle is "still" for the IMU but moving: trust a clear Doppler speed
+        still = (now is not None and now <= self.still_until
+                 and not (dev_speed is not None and dev_speed > 2.0 and acc < 30))
+        acc_eff = acc * 3.0 if still else acc
         if self.last_fix_t is not None and t <= self.last_fix_t:
             return self.state, []  # duplicate / out-of-order fix
         self.last_fix_t = t
@@ -183,11 +197,11 @@ class GpsAnalyzer:
             self.kf.reset(x, y, t, acc)
         else:
             self.kf.predict(t)
-            yv, S, d2 = self.kf.innovation(x, y, acc)
+            yv, S, d2 = self.kf.innovation(x, y, acc_eff)
             if d2 > CHI2_2DOF_999 and acc <= self.cfg.max_accuracy_m:
                 self.rejects += 1
                 accepted = False
-                if self.rejects >= self.cfg.max_jump_resets:  # consistently somewhere else: we really moved
+                if self.rejects >= self.cfg.max_jump_resets and not still:  # consistently elsewhere: we moved
                     self.kf.reset(x, y, t, acc)
                     self.rejects = 0
                     accepted = True
@@ -196,10 +210,15 @@ class GpsAnalyzer:
             else:
                 self.rejects = 0
                 self.kf.update(yv, S)
+            if still:  # zero-velocity update
+                self.kf.x[2:] = 0.0
+                self.kf.P[2:, 2:] = np.eye(2) * 0.05
+                self.kf.P[0:2, 2:] = self.kf.P[2:, 0:2] = 0.0
 
         fx, fy, vx, vy = self.kf.x
         speed = math.hypot(vx, vy)
-        dev_speed = msg.get("speed")
+        if still:
+            dev_speed = 0.0
         if dev_speed is not None and dev_speed >= 0 and acc < 30:
             speed = 0.5 * speed + 0.5 * float(dev_speed)  # Doppler speed from the chip is good; blend
         heading = (math.degrees(math.atan2(vx, vy)) + 360) % 360 if speed > self.cfg.moving_speed else msg.get("heading")

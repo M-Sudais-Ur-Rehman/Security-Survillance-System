@@ -121,3 +121,41 @@ def test_bad_input_ignored():
     assert an.add_fix({"lat": 0, "lon": 0, "t": 1})[0] is None
     assert an.add_fix({"lat": 95, "lon": 0, "t": 1})[0] is None
     assert not math.isnan(an.add_fix({"lat": LAT0, "lon": LON0, "accuracy": None, "t": 1000})[0].lat)
+
+
+def test_indoor_drift_held_when_wearer_is_still():
+    """Indoor GPS random-walks ~30 m around a seated person; the IMU still-hint keeps the dot put."""
+    rng = np.random.default_rng(11)
+    zone = Zone(9, "Office", [ll(-20, -20), ll(20, -20), ll(20, 20), ll(-20, 20)], mode="outside")
+    fixes, off = [], np.zeros(2)
+    for k in range(300):
+        off = 0.95 * off + rng.normal(0, 4, 2)  # correlated multipath drift
+        fixes.append({"lat": ll(*off)[0], "lon": ll(*off)[1], "accuracy": 25, "t": k * 1000})
+    raw_far = max(math.hypot(*F.to_xy(f["lat"], f["lon"])) for f in fixes)
+
+    def run_with(hint):
+        an = GpsAnalyzer()
+        an.set_zones([zone])
+        evs, dist = [], []
+        for f in fixes:
+            now = f["t"] / 1000
+            if hint:
+                an.set_still(True, now)
+            st, e = an.add_fix(f, now)
+            evs += e
+            dist.append(math.hypot(*F.to_xy(st.lat, st.lon)))
+        return evs, max(dist[5:]), an
+
+    evs, far, an = run_with(True)
+    assert raw_far > 25 and far < 10 and not evs and an.state.speed == 0 and an.odometer_m == 0
+    evs_nohint, far_nohint, _ = run_with(False)
+    assert far_nohint > far
+
+
+def test_still_hint_ignored_when_doppler_says_driving():
+    an = GpsAnalyzer()
+    fixes = gps_track(LAT0, LON0, [(0, 0), (500, 0)], speed=10, noise_m=3, seed=12)
+    for f in fixes:
+        an.set_still(True, f["t"] / 1000)
+        st, _ = an.add_fix(f, f["t"] / 1000)
+    assert haversine_m(st.lat, st.lon, *ll(500, 0)) < 40 and st.speed > 5

@@ -33,6 +33,7 @@ DEFAULT_ALERTS = {
     ("gps", "loitering"): "medium",
     ("gps", "speeding"): "medium",
     ("anomaly", "camera_moved"): "high",
+    ("imu", "wearable_signal_lost"): "medium",
 }
 # Events that must never be swallowed by the de-duplication cooldown
 NO_COOLDOWN = {("imu", "sos")}
