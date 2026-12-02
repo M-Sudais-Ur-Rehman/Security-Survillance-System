@@ -11,4 +11,18 @@ bcrypt>=4.2
 numpy>=1.26,<2.3
 opencv-python>=4.10
 ultralytics>=8.3        # YOLO11 pose + ByteTrack tracking
+lap>=0.5.12             # ByteTrack matching (ultralytics would otherwise auto-install it at first use)
+scikit-learn>=1.5       # gradient-boosting action / interaction classifier
+joblib>=1.4
+onnx>=1.16              # exporting the pose model (scripts/export_pose.py)
+
+# Pick ONE ONNX Runtime build for running an exported pose model (POSE_MODEL=*.onnx):
+#   onnxruntime-directml   AMD / Intel / NVIDIA GPU on Windows (e.g. RX 6600)   <- research PC
+#   onnxruntime-gpu        NVIDIA CUDA
+#   onnxruntime            CPU only
+onnxruntime-directml>=1.18; sys_platform == "win32"
+onnxruntime>=1.18; sys_platform != "win32"
+
+# Optional GPU training of the ST-GCN on Windows + AMD/Intel: pip install torch-directml
+# (it pins its own torch version). On Linux + AMD use the ROCm build of PyTorch instead.
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser

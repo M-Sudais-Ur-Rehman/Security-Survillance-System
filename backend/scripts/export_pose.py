@@ -69,7 +69,7 @@ def main() -> None:
     model = YOLO(str(src) if src.exists() else args.model)
     if not src.exists() and Path(args.model).exists():
         shutil.move(args.model, src)
-    out = Path(model.export(format=args.format, imgsz=args.imgsz, half=False, dynamic=False, simplify=True,
+    out = Path(model.export(format=args.format, imgsz=args.imgsz, dynamic=False, simplify=True,
                             opset=17 if args.format == "onnx" else None))
     dest = MODELS / out.name
     if out.resolve() != dest.resolve():

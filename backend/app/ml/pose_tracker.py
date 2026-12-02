@@ -113,8 +113,9 @@ class PoseTracker:
             return self.onnx(frame)
         if self.model is None:
             return []
+        extra = {"half": True} if self.half else {}  # only pass when used: newer ultralytics warns on half=False
         res = self.model.track(frame, persist=True, classes=[0], conf=0.4, tracker="bytetrack.yaml", verbose=False,
-                               imgsz=settings.pose_imgsz, device=self.device, half=self.half)[0]
+                               imgsz=settings.pose_imgsz, device=self.device, **extra)[0]
         if res.boxes is None or res.boxes.id is None:
             return []
         boxes = res.boxes.xyxy.cpu().numpy()

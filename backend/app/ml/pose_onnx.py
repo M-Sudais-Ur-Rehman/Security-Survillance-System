@@ -95,14 +95,18 @@ def make_tracker(frame_rate: int = 30):
 
         args = SimpleNamespace(tracker_type="bytetrack", track_high_thresh=0.25, track_low_thresh=0.1,
                                new_track_thresh=0.25, track_buffer=30, match_thresh=0.8, fuse_score=True)
-        return BYTETracker(args, frame_rate=frame_rate)
+        try:
+            return BYTETracker(args, frame_rate=frame_rate)
+        except TypeError:  # newer ultralytics: BYTETracker(args)
+            return BYTETracker(args)
     except Exception as e:  # ultralytics missing or API changed
         log.warning("ByteTrack unavailable (%s); using simple IoU tracker", e)
         return IoUTracker()
 
 
 class OnnxPose:
-    def __init__(self, path: str, imgsz: int = 640, device: str = "auto", conf: float = 0.4, iou: float = 0.5) -> None:
+    def __init__(self, path: str, imgsz: int = 640, device: str = "auto", conf: float = 0.4, iou: float = 0.5,
+                 track_conf: float = 0.1) -> None:
         import onnxruntime as ort
 
         so = ort.SessionOptions()
@@ -114,6 +118,7 @@ class OnnxPose:
         self.imgsz = shape_sz or imgsz
         self.fp16 = "float16" in inp.type
         self.conf, self.iou = conf, iou
+        self.track_conf = min(track_conf, conf)  # ByteTrack also uses low-score boxes to keep tracks alive
         self.tracker = make_tracker()
         self._bt_ok = True
         log.info("ONNX pose %s on %s (imgsz %d)", path, self.session.get_providers()[0], self.imgsz)
@@ -130,12 +135,12 @@ class OnnxPose:
         x = lb[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float16 if self.fp16 else np.float32) / 255.0
         out = self.session.run(None, {self.input_name: np.ascontiguousarray(x)})[0][0]  # (56, A)
         out = out.T.astype(np.float32)
-        keep = out[:, 4] > self.conf
+        keep = out[:, 4] > self.track_conf
         out = out[keep]
         if not len(out):
             return np.zeros((0, 4)), np.zeros(0), np.zeros((0, 17, 3))
         cx, cy, w, h = out[:, 0], out[:, 1], out[:, 2], out[:, 3]
-        idx = cv2.dnn.NMSBoxes(np.stack([cx - w / 2, cy - h / 2, w, h], 1).tolist(), out[:, 4].tolist(), self.conf, self.iou)
+        idx = cv2.dnn.NMSBoxes(np.stack([cx - w / 2, cy - h / 2, w, h], 1).tolist(), out[:, 4].tolist(), self.track_conf, self.iou)
         idx = np.array(idx).reshape(-1)
         out = out[idx]
         boxes = np.stack([out[:, 0] - out[:, 2] / 2, out[:, 1] - out[:, 3] / 2,
@@ -164,7 +169,7 @@ class OnnxPose:
         result = []
         for t in tracks:
             i = int(t[-1])
-            if i >= len(conf):
+            if i >= len(conf) or conf[i] < 0.25:  # matched to a weak box: keep the track alive, but don't report it
                 continue
             result.append(Detection(track_id=int(t[4]), bbox=tuple(map(float, boxes[i])), conf=float(conf[i]), keypoints=kps[i]))
         return result
