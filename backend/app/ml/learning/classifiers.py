@@ -14,7 +14,7 @@ from pathlib import Path
 import joblib
 import numpy as np
 
-from .windows import handcrafted
+from .windows import handcrafted, mirror
 
 
 class GBMClassifier:
@@ -31,17 +31,21 @@ class GBMClassifier:
         from sklearn.ensemble import HistGradientBoostingClassifier
 
         t0 = time.time()
-        X = np.stack([handcrafted(w) for w in windows])
+        X = np.stack([handcrafted(w) for w in windows] + [handcrafted(mirror(w)) for w in windows])  # + mirrored copies
+        y = np.concatenate([np.asarray(labels)] * 2)
+        sw = np.concatenate([np.asarray(weights, dtype=float)] * 2)
         self.clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.06, max_leaf_nodes=31,
                                                   min_samples_leaf=5, l2_regularization=1.0,
                                                   class_weight="balanced", random_state=0)
-        self.clf.fit(X, np.asarray(labels), sample_weight=np.asarray(weights, dtype=float))
+        self.clf.fit(X, y, sample_weight=sw)
         self.classes = [str(c) for c in self.clf.classes_]
         self.train_info = {"device": "cpu", "seconds": round(time.time() - t0, 1)}
         return self
 
     def predict_proba(self, windows: list[dict]) -> np.ndarray:
-        return self.clf.predict_proba(np.stack([handcrafted(w) for w in windows]))
+        p = self.clf.predict_proba(np.stack([handcrafted(w) for w in windows]))
+        pm = self.clf.predict_proba(np.stack([handcrafted(mirror(w)) for w in windows]))  # test-time mirror
+        return (p + pm) / 2
 
     def save(self, folder: Path) -> None:
         joblib.dump({"clf": self.clf, "classes": self.classes, "train_info": self.train_info}, folder / "model.joblib")

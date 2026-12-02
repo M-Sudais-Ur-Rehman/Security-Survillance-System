@@ -239,8 +239,13 @@ class STGCNClassifier:
     # ----- inference -----
     @torch.no_grad()
     def predict_proba(self, windows: list[dict]) -> np.ndarray:
-        x = torch.from_numpy(to_graph_input(np.stack([stgcn_input(w) for w in windows]))).to(self.device)
-        return F.softmax(self.model(x), dim=1).float().cpu().numpy()
+        """Average of the window and its mirror image (test-time augmentation)."""
+        from .windows import mirror
+
+        x = to_graph_input(np.stack([stgcn_input(w) for w in windows] + [stgcn_input(mirror(w)) for w in windows]))
+        p = F.softmax(self.model(torch.from_numpy(x).to(self.device)), dim=1).float().cpu().numpy()
+        n = len(windows)
+        return (p[:n] + p[n:]) / 2
 
     def save(self, folder) -> None:
         torch.save({"state": {k: v.cpu() for k, v in self.model.state_dict().items()}, "classes": self.classes,

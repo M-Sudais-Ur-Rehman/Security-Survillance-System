@@ -58,6 +58,38 @@ class PseudoLabeler:
                    device_id=device_id, weight=0.3)
 
 
+class LabelStabilizer:
+    """Hysteresis for per-track labels: a new label must win `hold` consecutive frames before it is shown
+    (URGENT labels such as falling switch at once). Stops one-frame flips like standing->sitting->standing,
+    which otherwise become false events. Applies to both the rules and the learned model."""
+
+    URGENT = frozenset({"falling"})
+
+    def __init__(self, hold: int = 2) -> None:
+        self.hold = hold
+        self.state: dict = {}  # key -> [shown, candidate, candidate_count, frames_shown]
+
+    def update(self, key, label: str) -> tuple[str, int]:
+        st = self.state.get(key)
+        if st is None:
+            self.state[key] = [label, label, 0, 1]
+            return label, 1
+        shown, cand, n, age = st
+        if label == shown:
+            st[1:] = [shown, 0, age + 1]
+            return shown, age + 1
+        n = n + 1 if label == cand else 1
+        if n >= (1 if label in self.URGENT else self.hold):
+            st[:] = [label, label, 0, 1]
+            return label, 1
+        st[1:] = [label, n, age + 1]
+        return shown, age + 1
+
+    def forget(self, keys) -> None:
+        for k in keys:
+            self.state.pop(k, None)
+
+
 class TrackBuffer:
     """Last WINDOW_SECONDS of (t, keypoints, bbox) per track id; builds single and pair windows."""
 
@@ -104,6 +136,7 @@ class LearnedActionRecognizer:
         self.rules = ActionRecognizer()
         self.tracks = TrackBuffer()
         self.smooth: dict[int, np.ndarray] = {}
+        self.stable = LabelStabilizer(settings.action_hold_frames)
         self.version: int | None = None
         self.pseudo = PseudoLabeler("action")
 
@@ -111,27 +144,35 @@ class LearnedActionRecognizer:
         now = now or time.time()
         self.rules(dets, now)  # sets d.action from the rules; also the fallback
         self.tracks.add(dets, now)
-        for tid in self.tracks.prune(now):
+        gone = self.tracks.prune(now)
+        for tid in gone:
             self.smooth.pop(tid, None)
+        self.stable.forget(gone)
 
         version, clf = get_registry("action").current()
         if version != self.version:
             self.smooth.clear()
+            self.stable.state.clear()
             self.version = version
-        if clf is None:
-            return
-        ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2]
-        if not ready:
-            return
-        windows = [self.window(d.track_id) for d in ready]
-        probs = clf.predict_proba(windows)
-        for d, w, p in zip(ready, windows, probs):
-            prev = self.smooth.get(d.track_id)
-            s = p if prev is None or prev.shape != p.shape else SMOOTH * prev + (1 - SMOOTH) * p
-            self.smooth[d.track_id] = s
-            i = int(s.argmax())
-            d.action, d.action_conf = clf.classes[i], float(s[i])
-            self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
+        if clf is not None:
+            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2]
+            if ready:
+                windows = [self.window(d.track_id) for d in ready]
+                probs = clf.predict_proba(windows)
+                for d, w, p in zip(ready, windows, probs):
+                    prev = self.smooth.get(d.track_id)
+                    s = p if prev is None or prev.shape != p.shape else SMOOTH * prev + (1 - SMOOTH) * p
+                    self.smooth[d.track_id] = s
+                    i = int(s.argmax())
+                    d.action, d.action_conf = clf.classes[i], float(s[i])
+                    self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
+        for d in dets:
+            shown, d.action_stable = self.stable.update(d.track_id, d.action)
+            if shown != d.action:  # held back by hysteresis: show the previous label (and its probability)
+                d.action = shown
+                s = self.smooth.get(d.track_id)
+                if s is not None and clf is not None and shown in clf.classes:
+                    d.action_conf = float(s[clf.classes.index(shown)])
 
     @property
     def model_version(self) -> int:

@@ -15,6 +15,7 @@ class Detection:
     keypoints: np.ndarray | None = None  # (17, 3) x, y, visibility
     action: str = "unknown"
     action_conf: float | None = None  # probability from the learned model (None = rule-based)
+    action_stable: int = 0  # processed frames the shown action has been held (after hysteresis)
     person_id: int | None = None
     person_name: str | None = None
     face_score: float | None = None

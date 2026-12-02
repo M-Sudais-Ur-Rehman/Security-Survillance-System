@@ -27,6 +27,7 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     from app.config import settings
+    import app.models  # noqa: F401  (register tables before create_all)
     from app.db import Base, engine
 
     Base.metadata.create_all(engine)

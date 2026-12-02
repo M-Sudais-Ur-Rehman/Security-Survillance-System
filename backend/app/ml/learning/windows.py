@@ -49,6 +49,16 @@ def load_window(path: Path | str) -> dict:
         return {"t": z["t"], "kp": z["kp"], "bbox": z["bbox"]}
 
 
+def mirror(w: dict) -> dict:
+    """Left-right mirrored copy (x -> -x, left/right joints swapped). Every action and interaction label is
+    symmetric, so this doubles the training data and gives test-time augmentation for free."""
+    kp = w["kp"][:, :, FLIP_INDEX].copy()
+    kp[..., 0] *= -1
+    bb = w["bbox"].copy()
+    bb[..., 0], bb[..., 2] = -w["bbox"][..., 2], -w["bbox"][..., 0]
+    return {"t": w["t"], "kp": kp, "bbox": bb}
+
+
 def num_persons(w: dict) -> int:
     return int(w["kp"].shape[1])
 

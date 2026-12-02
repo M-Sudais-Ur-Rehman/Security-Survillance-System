@@ -85,7 +85,7 @@ class PoseTracker:
             try:
                 from .pose_onnx import OnnxPose
 
-                self.onnx = OnnxPose(weights, settings.pose_imgsz, settings.pose_device)
+                self.onnx = OnnxPose(weights, settings.pose_imgsz, settings.pose_device, conf=settings.pose_conf)
             except ImportError:
                 log.warning("onnxruntime not installed (pip install onnxruntime-directml): person detection is off")
             return
@@ -114,7 +114,7 @@ class PoseTracker:
         if self.model is None:
             return []
         extra = {"half": True} if self.half else {}  # only pass when used: newer ultralytics warns on half=False
-        res = self.model.track(frame, persist=True, classes=[0], conf=0.4, tracker="bytetrack.yaml", verbose=False,
+        res = self.model.track(frame, persist=True, classes=[0], conf=settings.pose_conf, tracker="bytetrack.yaml", verbose=False,
                                imgsz=settings.pose_imgsz, device=self.device, **extra)[0]
         if res.boxes is None or res.boxes.id is None:
             return []

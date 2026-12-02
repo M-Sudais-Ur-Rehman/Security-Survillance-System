@@ -169,7 +169,7 @@ class OnnxPose:
         result = []
         for t in tracks:
             i = int(t[-1])
-            if i >= len(conf) or conf[i] < 0.25:  # matched to a weak box: keep the track alive, but don't report it
+            if i >= len(conf) or conf[i] < self.conf:  # matched to a weak box: keep the track alive, but don't report it
                 continue
             result.append(Detection(track_id=int(t[4]), bbox=tuple(map(float, boxes[i])), conf=float(conf[i]), keypoints=kps[i]))
         return result

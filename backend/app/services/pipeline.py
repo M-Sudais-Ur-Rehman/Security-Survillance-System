@@ -37,7 +37,15 @@ from .hub import hub
 from .recorder import DeviceRecorder
 
 log = logging.getLogger(__name__)
-FACE_EVERY_N = 5  # re-run face recognition on an unidentified track every N processed frames
+FACE_EVERY_N = 5
+MIN_VISIBLE_KP = 7  # action events need a reasonably complete skeleton (not a head-and-shoulders crop)
+
+
+def pose_ok(d: Detection) -> bool:
+    if d.keypoints is None:
+        return False
+    vis = d.keypoints[:, 2] >= 0.4
+    return int(vis.sum()) >= MIN_VISIBLE_KP and bool(vis[11] or vis[12])  # re-run face recognition on an unidentified track every N processed frames
 
 
 class DevicePipeline:
@@ -155,10 +163,11 @@ class DevicePipeline:
                 d.person_id, d.person_name, d.face_score = ident
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
-            if d.action not in ("standing", "walking", "unknown"):
+            if d.action not in ("standing", "walking", "unknown") and pose_ok(d) and \
+                    (d.action_conf is None or d.action_conf >= settings.action_event_min_conf):
                 events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
-        events += self.anomalies(dets, now)
+        events += self.anomalies(dets, now, (w, h))
         for ev in events:  # keep the person's keypoint window so the label can be reviewed and learned from
             if ev.window is None and ev.track_id is not None and ev.category in ("action", "anomaly"):
                 ev.window, ev.task = self.actions.window(ev.track_id), "action"

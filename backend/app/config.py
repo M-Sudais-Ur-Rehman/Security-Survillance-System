@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     pose_imgsz: int = 640  # inference size; must match the export size for OpenVINO/ONNX models
     pose_device: str = "auto"  # auto (CUDA GPU if present, else CPU) | cpu | cuda:0 | mps
     pose_half: bool = True  # FP16 on CUDA (ignored on CPU)
+    pose_conf: float = 0.4  # person confidence; 0.3 with m/l/x models helps keep people lying on the floor
     process_fps: float = 5.0
     face_match_threshold: float = 0.363  # SFace cosine similarity threshold
 
@@ -30,6 +31,8 @@ class Settings(BaseSettings):
     action_model_archs: str = "gbm,stgcn"  # candidates trained on every retrain; the best on the holdout set wins
     action_device: str = "auto"  # where ST-GCN trains / runs: auto | cpu | cuda:0
     stgcn_epochs: int = 80
+    action_hold_frames: int = 2  # a new action label must win this many frames in a row before it is shown
+    action_event_min_conf: float = 0.5  # learned-model action events below this probability are not raised
     action_auto_retrain_after: int = 25  # retrain after this many new human-labelled samples (0 = off)
     action_retrain_hours: float = 0.0  # also retrain on a timer if there is new data (0 = off)
     action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted

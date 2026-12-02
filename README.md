@@ -126,6 +126,7 @@ python backend\scripts\simulate_phone.py --token <device token> --source 0 --ins
 | `ML_ENABLED` | `true` | Turn off to test the web stack without ML |
 | `POSE_MODEL` | `yolo11n-pose.pt` | n/s/m/l/x size; `.pt`, OpenVINO folder, or `.onnx` (see `scripts/export_pose.py`) |
 | `POSE_DEVICE` | `auto` | `auto`, `cuda`, `rocm`, `directml` (ONNX models), `cpu` |
+| `POSE_CONF` | `0.4` | Person confidence; `0.3` with m/l/x models keeps people lying on the floor |
 | `POSE_IMGSZ` | `640` | Inference size; must match the export size for ONNX/OpenVINO |
 | `ACTION_DEVICE` | `auto` | Where the ST-GCN trains and runs: `auto`, `cuda`, `rocm`, `directml`, `cpu` |
 | `ACTION_AUTO_RETRAIN_AFTER` | `25` | Retrain after this many new human labels (0 = off) |

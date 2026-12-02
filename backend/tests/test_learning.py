@@ -24,6 +24,17 @@ def test_features_fixed_size_any_fps_and_missing_joints():
     assert np.isfinite(stgcn_input(b)).all()
 
 
+def test_mirror_is_an_involution_and_keeps_features_sane():
+    from app.ml.learning.windows import mirror
+
+    w = action_window("punching", np.random.default_rng(11))
+    back = mirror(mirror(w))
+    assert np.allclose(back["kp"], w["kp"]) and np.allclose(back["bbox"], w["bbox"])
+    assert np.isfinite(handcrafted(mirror(w))[:34]).all()
+    pw = pair_window("fighting", np.random.default_rng(12))
+    assert handcrafted(mirror(pw)).shape == handcrafted(pw).shape
+
+
 def test_rules_confuse_sitting_with_standing():
     """The bug the operator saw: rules call this sitting pose 'standing'."""
     rng = np.random.default_rng(1)
@@ -146,3 +157,44 @@ def test_feedback_api_creates_sample():
         assert m["versions"] and "history" in m
         assert c.post("/api/actions/action/models/999/activate", headers=h).status_code == 404
         assert c.get("/api/health").json()["active_models"]["action"] >= 0
+
+
+def test_stabilizer_needs_two_frames_except_falling():
+    from app.ml.learning.live import LabelStabilizer
+
+    s = LabelStabilizer(hold=2)
+    seq = ["standing", "sitting", "standing", "sitting", "sitting", "sitting", "falling"]
+    shown = [s.update(1, l)[0] for l in seq]
+    assert shown == ["standing", "standing", "standing", "standing", "sitting", "sitting", "falling"]
+
+
+def test_fall_when_person_vanishes_after_dropping():
+    from app.ml.anomaly import AnomalyDetector
+    from app.ml.types import Detection
+
+    def run(boxes, size=(640, 480)):
+        an, evs = AnomalyDetector(), []
+        for k, b in enumerate(boxes):
+            evs += an([Detection(1, b, 0.9)] if b else [], 1000 + k * 0.2, size)
+        return [e for e in evs if e.type == "fall"]
+
+    falling = [(300, 100, 360, 300), (300, 120, 365, 300), (290, 170, 380, 300), (260, 250, 410, 320), None]
+    assert run(falling) and run(falling)[0].data["reason"] == "lost_after_drop"
+    walking_out = [(300, 100, 360, 300), (400, 100, 460, 300), (520, 100, 580, 300), (600, 100, 640, 300), None]
+    assert not run(walking_out)
+    standing_then_gone = [(300, 100, 360, 300)] * 4 + [None]
+    assert not run(standing_then_gone)
+
+
+def test_fall_when_new_track_lies_where_upright_person_vanished():
+    from app.ml.anomaly import AnomalyDetector
+    from app.ml.types import Detection
+
+    an, evs = AnomalyDetector(), []
+    for k in range(3):
+        d = Detection(1, (300, 100, 360, 300), 0.9); d.action = "standing"
+        evs += an([d], 1000 + k * 0.2, (640, 480))
+    evs += an([], 1000.8, (640, 480))
+    d = Detection(2, (250, 230, 420, 300), 0.6); d.action = "lying"
+    evs += an([d], 1002.0, (640, 480))
+    assert [e.data.get("reason") for e in evs if e.type == "fall"] == ["reappeared_lying"]

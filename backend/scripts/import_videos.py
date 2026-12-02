@@ -159,6 +159,7 @@ def main() -> None:
     if args.dry_run or not plan:
         return
 
+    import app.models  # noqa: F401  (register tables before create_all)
     from app.db import Base, engine
     from app.ml.learning.dataset import add_sample
     from app.ml.learning.live import TrackBuffer

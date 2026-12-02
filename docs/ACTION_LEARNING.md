@@ -71,6 +71,44 @@ become training data and it drifts (it would teach itself that sitting is standi
 learning. Pseudo-labels are optional (`ACTION_PSEUDO_LABEL_CONF=0.95`): only very confident predictions,
 rate-limited, weighted 0.3, never used for testing, and capped at half the number of human labels.
 
+## Stability and false-alarm control
+
+Learned or not, live labels pass through the same guards before they become events:
+
+* **Hysteresis** (`ACTION_HOLD_FRAMES=2`): a new label must win 2 analysed frames in a row before it is shown,
+  so one-frame flips (standing → sitting → standing) don't turn into events. `falling` switches at once.
+* **Pose quality gate**: no action event from a skeleton with fewer than 7 visible joints or no hips (people
+  cut off by the frame edge or a desk).
+* **Confidence gate** (`ACTION_EVENT_MIN_CONF=0.5`) for learned-model events.
+* **Falls the pose model loses**: pose models often drop a person once they are on the floor. The anomaly
+  rules raise `fall` when a person who was dropping fast vanishes inside the frame (`lost_after_drop`), or
+  when a new track appears lying where an upright person just vanished (`reappeared_lying`). Larger pose
+  models with `POSE_CONF=0.3` keep lying people tracked much better (see the benchmark below).
+
+## Real-video benchmark
+
+`scripts/benchmark_clips.py` runs the live pipeline (pose, tracker, recognizers, anomaly rules, event gates)
+over public clips listed in `backend/benchmarks/clips.json`. Some clips have hand-labelled segments. Others
+are "negative" clips (crowded store, warehouse, hallways, classroom) where nobody falls or fights, so every
+alarm there is a false alarm.
+
+```powershell
+python scripts\benchmark_clips.py --download
+python scripts\benchmark_clips.py --version 0          # rules
+python scripts\benchmark_clips.py                      # live model
+```
+
+It reports per-label accuracy and confusions, flicker (label changes per tracked person per minute),
+false alarms per minute, and fall recall. Run it before activating a model trained on new data.
+Results on 6 clips (yolo11s-pose ONNX, CPU, 6 fps, rules v0):
+
+| | before | after this round |
+|---|---|---|
+| Label flicker | 18.5 changes / person / min | 13.3 |
+| False alarms on incident-free clips | 2.1 / min (lying ×6, fall ×2, fight, punching, falling) | **0** |
+| Fall in the living-room clip | missed | caught with yolo11m-pose + `POSE_CONF=0.3` (`reappeared_lying`); still missed by yolo11s, which never sees the person on the floor |
+| Sitting at a desk (classroom, 728 labelled frames) | 0% (rules say "standing") | rules unchanged; a gradient-boosting model trained on the other people scored 18/18 on a held-out person (rules 0/18) |
+
 ## Getting the first model
 
 You need at least 5 training samples for 2+ labels before anything trains. Three ways to get there,
