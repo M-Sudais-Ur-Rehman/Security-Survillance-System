@@ -6,7 +6,10 @@ Text messages   : JSON, see docs/ARCHITECTURE.md section 4.2:
   {"type":"gps","lat":..,"lon":..,"accuracy":..,"speed":..,"heading":..,"t":ms}
   {"type":"imu","samples":[{"t":ms,"ax":..,"ay":..,"az":..,"gx":..,"gy":..,"gz":..}, ...]}
   {"type":"ping","t":ms}
+  {"type":"sos"} | {"type":"fall_ok","event_id":..} | {"type":"label","label":"walking"|null}
+  {"type":"battery","level":0..1,"charging":bool}               (docs/SENSORS.md)
 Server -> phone : {"type":"config","fps":5,"quality":0.6,"width":640} | {"type":"pong","t":ms}
+                  {"type":"fall_check","event_id":..,"seconds":30} | {"type":"activity",...} | {"type":"label_ack",...}
 """
 import json
 import logging
@@ -32,6 +35,7 @@ async def sensor_ws(ws: WebSocket, token: str):
         return
     await ws.accept()
     pipe = manager.get_or_create(device)
+    pipe.attach(ws.send_json)
     mark_seen(device.id)
     await hub.broadcast({"type": "device_status", "device_id": device.id, "name": device.name, "online": True})
     await ws.send_json({"type": "config", "fps": 8, "quality": 0.6, "width": 640})
@@ -55,6 +59,9 @@ async def sensor_ws(ws: WebSocket, token: str):
                 mark_seen(device.id)
             elif kind == "hello":
                 log.info("Device %s hello: %s", device.id, data)
+                await pipe.on_message(kind, data)
+            elif kind:
+                await pipe.on_message(kind, data)  # sos, fall_ok, label, battery
     except WebSocketDisconnect:
         pass
     finally:

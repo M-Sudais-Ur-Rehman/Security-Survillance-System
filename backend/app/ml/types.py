@@ -17,6 +17,8 @@ class Detection:
     person_id: int | None = None
     person_name: str | None = None
     face_score: float | None = None
+    wearable_id: int | None = None  # set by the fusion engine when a wearable is linked to this track
+    wearer_name: str | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -38,6 +40,8 @@ class Detection:
             "person_id": self.person_id,
             "person_name": self.person_name,
         }
+        if self.wearable_id is not None:
+            msg["wearable_id"], msg["wearer_name"] = self.wearable_id, self.wearer_name
         if self.keypoints is not None:
             msg["keypoints"] = [[round(float(x) / w, 4), round(float(y) / h, 4), round(float(v), 2)] for x, y, v in self.keypoints]
         return msg

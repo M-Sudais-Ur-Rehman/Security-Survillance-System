@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; }
 header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #111827; }
 h1 { font-size: 18px; margin: 0; }
@@ -13,3 +14,20 @@ video { width: 100%; border-radius: 10px; background: black; }
 .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #16a34a; } .pill.off { background: #64748b; } .pill.err { background: #dc2626; }
 .hint { font-size: 12px; color: #94a3b8; }
+
+.wearable { display: flex; flex-direction: column; gap: 12px; }
+.activity-card { background: #1e293b; border-radius: 14px; padding: 16px; text-align: center; }
+.activity-card .label { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: #94a3b8; }
+.activity-card .big { font-size: 34px; font-weight: 700; margin: 6px 0; text-transform: capitalize; }
+.activity-card .sub { font-size: 13px; color: #94a3b8; }
+button.sos { background: #b91c1c; font-size: 20px; padding: 22px; letter-spacing: .06em; user-select: none; -webkit-user-select: none; touch-action: none; transition: transform .2s, background .2s; }
+button.sos.arming { background: #ef4444; transform: scale(0.97); }
+details.collect { background: #1e293b; border-radius: 12px; padding: 12px; }
+details.collect summary { cursor: pointer; font-weight: 600; }
+details.collect select, details.collect button { width: 100%; margin-top: 8px; }
+.overlay { position: fixed; inset: 0; background: rgba(127, 29, 29, .92); display: flex; align-items: center; justify-content: center; z-index: 10; }
+.overlay-box { text-align: center; padding: 24px; }
+.overlay-box h2 { font-size: 30px; margin: 0 0 8px; }
+.overlay-box p { font-size: 18px; }
+button.ok { background: #16a34a; font-size: 24px; padding: 24px 48px; margin-top: 16px; }
+.toast { position: fixed; left: 16px; right: 16px; bottom: 20px; background: #0b1220; border: 1px solid #334155; padding: 12px 14px; border-radius: 10px; text-align: center; z-index: 20; }

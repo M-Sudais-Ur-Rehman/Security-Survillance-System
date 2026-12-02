@@ -22,10 +22,20 @@ SEVERITY_ORDER = ["low", "medium", "high", "critical"]
 DEFAULT_ALERTS = {
     ("anomaly", "fall"): "critical",
     ("imu", "fall"): "critical",
+    ("imu", "fall_no_recovery"): "critical",
+    ("imu", "sos"): "critical",
+    ("fusion", "fall_confirmed"): "critical",
     ("interaction", "fight"): "high",
     ("person", "face_match"): "high",
     ("geofence", "breach"): "high",
+    ("geofence", "dwell"): "medium",
+    ("gps", "route_deviation"): "medium",
+    ("gps", "loitering"): "medium",
+    ("gps", "speeding"): "medium",
+    ("anomaly", "camera_moved"): "high",
 }
+# Events that must never be swallowed by the de-duplication cooldown
+NO_COOLDOWN = {("imu", "sos")}
 
 
 class EventService:
@@ -50,11 +60,13 @@ class EventService:
         return None
 
     async def handle(self, device_id: int, events: list[DetectedEvent], jpeg: bytes | None,
-                     recorder=None, lat: float | None = None, lon: float | None = None) -> None:
+                     recorder=None, lat: float | None = None, lon: float | None = None) -> list[dict]:
+        """Persist + broadcast events. Returns the broadcast payloads' "event" dicts (with ids)."""
         now = time.time()
+        stored: list[dict] = []
         for ev in events:
             key = f"{device_id}:{ev.dedupe_key}"
-            if now - self.last_seen.get(key, 0) < COOLDOWN:
+            if now - self.last_seen.get(key, 0) < COOLDOWN and (ev.category, ev.type) not in NO_COOLDOWN:
                 continue
             self.last_seen[key] = now
 
@@ -88,7 +100,10 @@ class EventService:
                               "confidence": ev.confidence, "lat": lat, "lon": lon, "data": ev.data,
                               "rule": rule.name if rule else None, "recording_id": recording_id},
                 }
+            payload["event"]["alert"] = is_alert
+            stored.append(payload["event"])
             await hub.broadcast(payload, device_id)
+        return stored
 
 
 event_service: EventService | None = None

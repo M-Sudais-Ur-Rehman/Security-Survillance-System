@@ -22,15 +22,19 @@ from ..db import SessionLocal
 from ..ml.actions import ActionRecognizer
 from ..ml.anomaly import AnomalyDetector
 from ..ml.face import get_face_recognizer
-from ..ml.geofence import point_in_polygon
-from ..ml.imu import IMUAnalyzer
 from ..ml.interaction import InteractionDetector
 from ..ml.pose_tracker import PoseTracker
 from ..ml.types import DetectedEvent, Detection
-from ..models import Device, Geofence, SensorSample
+from ..models import Device
+from . import fusion as fusion_mod
+from . import wearable as wearable_mod
 from .events import get_event_service
+from .fusion import fusion
 from .hub import hub
 from .recorder import DeviceRecorder
+from .wearable import SensorNode
+
+fusion_mod.MAX_CAMERA_DISTANCE_M = settings.fusion_max_camera_distance_m
 
 log = logging.getLogger(__name__)
 FACE_EVERY_N = 5  # re-run face recognition on an unidentified track every N processed frames
@@ -40,22 +44,42 @@ class DevicePipeline:
     def __init__(self, device_id: int, name: str) -> None:
         self.device_id = device_id
         self.name = name
-        self.pose = PoseTracker()
-        self.actions = ActionRecognizer()
-        self.interactions = InteractionDetector()
-        self.anomalies = AnomalyDetector()
-        self.imu = IMUAnalyzer()
+        # camera models are created on the first frame, so wearable-only nodes never load YOLO
+        self.pose: PoseTracker | None = None
+        self.actions: ActionRecognizer | None = None
+        self.interactions: InteractionDetector | None = None
+        self.anomalies: AnomalyDetector | None = None
         self.recorder = DeviceRecorder(device_id)
         self.faces = get_face_recognizer()
         self.identities: dict[int, tuple[int, str, float]] = {}
         self.face_counter: dict[int, int] = {}
         self.latest: tuple[bytes, float] | None = None
         self.frame_event = asyncio.Event()
-        self.lat: float | None = None
-        self.lon: float | None = None
-        self.inside_fence: dict[int, bool] = {}
-        self.last_sample = 0.0
+        self.sensors = SensorNode(device_id, name, self._emit)  # GPS + wearable IMU
         self.task = asyncio.create_task(self._loop())
+
+    @property
+    def lat(self) -> float | None:
+        p = self.sensors.position()
+        return p[0] if p else None
+
+    @property
+    def lon(self) -> float | None:
+        p = self.sensors.position()
+        return p[1] if p else None
+
+    async def _emit(self, events: list[DetectedEvent], lat: float | None = None, lon: float | None = None) -> list[dict]:
+        jpeg = self.latest[0] if self.latest else None
+        return await get_event_service().handle(self.device_id, events, jpeg, self.recorder,
+                                                lat if lat is not None else self.lat, lon if lon is not None else self.lon)
+
+    def _ensure_camera(self) -> None:
+        if self.pose is None:
+            self.pose = PoseTracker()
+            self.actions = ActionRecognizer()
+            self.interactions = InteractionDetector()
+            self.anomalies = AnomalyDetector()
+            fusion.register_camera(self.device_id, self.sensors.position)
 
     # ---------- inputs from the phone ----------
     def on_frame(self, jpeg: bytes) -> None:
@@ -64,39 +88,21 @@ class DevicePipeline:
         self.frame_event.set()
 
     async def on_gps(self, msg: dict) -> None:
-        self.lat, self.lon = msg["lat"], msg["lon"]
-        await hub.broadcast({"type": "gps", "device_id": self.device_id, **msg}, self.device_id)
-        events = []
-        with SessionLocal() as db:
-            dev = db.get(Device, self.device_id)
-            dev.last_lat, dev.last_lon = self.lat, self.lon
-            fences = list(db.scalars(select(Geofence)))
-            db.commit()
-        for f in fences:
-            inside = point_in_polygon(self.lat, self.lon, f.polygon)
-            was = self.inside_fence.get(f.id)
-            self.inside_fence[f.id] = inside
-            if was is not None and was != inside and inside == (f.mode == "inside"):
-                events.append(DetectedEvent("geofence", "breach", 1.0, data={"geofence": f.name, "inside": inside}))
-        if events:
-            jpeg = self.latest[0] if self.latest else None
-            await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
+        await self.sensors.on_gps(msg)
 
     async def on_imu(self, msg: dict) -> None:
-        events = self.imu.add(msg.get("samples", []))
-        acc, gyro = self.imu.latest()
-        await hub.broadcast({"type": "imu", "device_id": self.device_id, "acc": round(acc, 2),
-                             "gyro": round(gyro, 1), "state": self.imu.state}, self.device_id)
-        if events:
-            jpeg = self.latest[0] if self.latest else None
-            await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
-        now = time.time()
-        if now - self.last_sample >= 1.0:  # 1 Hz history for map trail and charts
-            self.last_sample = now
-            with SessionLocal() as db:
-                db.add(SensorSample(device_id=self.device_id, lat=self.lat, lon=self.lon,
-                                    acc_mag=acc, gyro_mag=gyro, motion_state=self.imu.state))
-                db.commit()
+        await self.sensors.on_imu(msg)
+
+    async def on_message(self, kind: str, msg: dict) -> None:
+        """Other phone/wearable messages: hello, sos, fall_ok, label, battery."""
+        if kind == "hello":
+            await self.sensors.on_hello(msg)
+        else:
+            await self.sensors.on_message(kind, msg)
+
+    def attach(self, send_json) -> None:
+        """Give the pipeline a way to talk back to the phone / ESP32 (fall check, activity feedback)."""
+        self.sensors.send_to_device = send_json
 
     # ---------- processing ----------
     async def _loop(self) -> None:
@@ -114,6 +120,10 @@ class DevicePipeline:
                 log.exception("analysis failed on device %s", self.device_id)
                 continue
             w, h = size
+            fused, link_msgs = fusion.observe_camera(self.device_id, dets, events)
+            events += fused
+            for m in link_msgs:
+                await hub.broadcast(m)
             await hub.broadcast({
                 "type": "frame", "device_id": self.device_id, "ts": ts,
                 "jpeg": base64.b64encode(jpeg).decode(), "width": w, "height": h,
@@ -122,10 +132,11 @@ class DevicePipeline:
                 "latency_ms": round((time.time() - ts) * 1000),
             }, self.device_id)
             if events:
-                await get_event_service().handle(self.device_id, events, jpeg, self.recorder, self.lat, self.lon)
+                await self._emit(events)
             await asyncio.sleep(max(0.0, period - (time.time() - t0)))
 
     def _analyze(self, jpeg: bytes) -> tuple[list[Detection], list[DetectedEvent], tuple[int, int]]:
+        self._ensure_camera()
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         h, w = img.shape[:2]
         now = time.time()
@@ -156,6 +167,7 @@ class DevicePipeline:
 
     def close(self) -> None:
         self.task.cancel()
+        self.sensors.close()
         self.recorder.stop()
         self.recorder.executor.shutdown(wait=False)  # queued writes + close still run
 
@@ -179,6 +191,18 @@ class PipelineManager:
 
 
 manager = PipelineManager()
+
+
+async def _emit_for_device(device_id: int, events: list[DetectedEvent]) -> None:
+    """Persist fused events on the device they belong to (camera snapshot + clip), or without one."""
+    pipe = manager.pipelines.get(device_id)
+    if pipe:
+        await pipe._emit(events)
+    else:
+        await get_event_service().handle(device_id, events, None)
+
+
+wearable_mod._emit_for_device_impl = _emit_for_device
 
 
 def mark_seen(device_id: int) -> None:

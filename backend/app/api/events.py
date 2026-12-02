@@ -10,6 +10,7 @@ from ..deps import get_current_user, require_role
 from ..models import AlertRule, Event, Geofence, User
 from ..schemas import AlertRuleIn, AlertRuleOut, EventOut, GeofenceIn, GeofenceOut
 from ..services.events import get_event_service
+from ..services.wearable import bump_config
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -93,6 +94,19 @@ def create_geofence(body: GeofenceIn, db: Session = Depends(get_db), _: User = D
     g = Geofence(**body.model_dump())
     db.add(g)
     db.commit()
+    bump_config()
+    return g
+
+
+@router.put("/geofences/{gid}", response_model=GeofenceOut)
+def update_geofence(gid: int, body: GeofenceIn, db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
+    g = db.get(Geofence, gid)
+    if not g:
+        raise HTTPException(404)
+    for k, v in body.model_dump().items():
+        setattr(g, k, v)
+    db.commit()
+    bump_config()
     return g
 
 
@@ -102,4 +116,5 @@ def delete_geofence(gid: int, db: Session = Depends(get_db), _: User = Depends(r
     if g:
         db.delete(g)
         db.commit()
+        bump_config()
     return {"ok": True}

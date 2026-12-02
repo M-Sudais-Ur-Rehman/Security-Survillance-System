@@ -21,6 +21,18 @@ class Settings(BaseSettings):
     process_fps: float = 5.0
     face_match_threshold: float = 0.363  # SFace cosine similarity threshold
 
+    # Hardware for ONNX models: auto | cpu | dml (DirectML: AMD/Intel/NVIDIA on Windows) | rocm | cuda
+    ml_device: str = "auto"
+
+    # Wearable + GPS (see docs/SENSORS.md)
+    gps_max_accuracy_m: float = 75.0
+    gps_loiter_radius_m: float = 25.0
+    gps_loiter_seconds: float = 300.0
+    gps_speed_limit_mps: float = 0.0  # 0 disables speeding alerts
+    gps_lost_seconds: float = 60.0
+    fall_check_seconds: int = 30  # wearer can cancel a fall alarm ("I'm OK") within this time
+    fusion_max_camera_distance_m: float = 80.0
+
     # Event-clip recording
     clip_pre_seconds: float = 5.0
     clip_post_seconds: float = 10.0
@@ -39,7 +51,12 @@ class Settings(BaseSettings):
     def faces_dir(self) -> Path:
         return self.data_dir / "faces"
 
+    @property
+    def imu_dataset_dir(self) -> Path:
+        return self.data_dir / "imu_dataset"
+
 
 settings = Settings()
-for d in (settings.data_dir, settings.recordings_dir, settings.snapshots_dir, settings.faces_dir, settings.models_dir):
+for d in (settings.data_dir, settings.recordings_dir, settings.snapshots_dir, settings.faces_dir, settings.models_dir,
+          settings.imu_dataset_dir):
     d.mkdir(parents=True, exist_ok=True)

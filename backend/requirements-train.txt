@@ -1,0 +1,7 @@
+# Training the wearable HAR model (training/imu/train_har.py). Install on top of requirements.txt.
+#   NVIDIA / CPU : pip install torch                      (https://pytorch.org/get-started/locally/)
+#   AMD on Linux : pip install torch --index-url https://download.pytorch.org/whl/rocm6.2
+#                  RX 6600 (gfx1032) also needs: export HSA_OVERRIDE_GFX_VERSION=10.3.0
+#   AMD on Windows (RX 6600): pip install torch-directml  (brings a compatible torch)
+torch>=2.3
+onnx>=1.16

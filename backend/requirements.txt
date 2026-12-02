@@ -12,3 +12,11 @@ numpy>=1.26,<2.3
 opencv-python>=4.10
 ultralytics>=8.3        # YOLO11 pose + ByteTrack tracking
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser
+
+# Wearable activity model (ONNX). On Windows with the AMD RX 6600 (or any DirectX 12 GPU) install
+# onnxruntime-directml instead; on Linux + ROCm use onnxruntime-rocm. Only one onnxruntime-* package.
+onnxruntime>=1.18
+
+# Tests
+pytest>=8
+httpx>=0.27

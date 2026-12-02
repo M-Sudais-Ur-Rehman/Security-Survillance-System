@@ -14,9 +14,10 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from .api import auth, devices, events, persons, recordings
+from .api import auth, devices, events, persons, recordings, sensors
 from .config import settings
 from .db import Base, SessionLocal, engine
+from .migrate import add_missing_columns
 from .models import User
 from .security import hash_password
 from .ws import dashboard, sensor
@@ -32,6 +33,7 @@ DASHBOARD_DIST = ROOT / "dashboard" / "dist"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
     with SessionLocal() as db:
         if not db.scalar(select(User).limit(1)):
             db.add(User(username=settings.admin_username, password_hash=hash_password(settings.admin_password), role="admin"))
@@ -46,7 +48,8 @@ app = FastAPI(title="Security Surveillance System", version="0.1.0", lifespan=li
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, devices.router, events.router, persons.router, recordings.router, sensor.router, dashboard.router):
+for r in (auth.router, devices.router, events.router, persons.router, recordings.router, sensors.router, sensor.router,
+          dashboard.router):
     app.include_router(r)
 
 
