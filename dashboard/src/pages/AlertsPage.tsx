@@ -13,12 +13,15 @@ import MapView from "@/components/MapView";
 
 const CATEGORIES = ["person", "action", "anomaly", "interaction", "imu", "geofence", "gps", "fusion", "system"];
 type Status = "open" | "acked" | "alerts" | "all";
-const REVIEWABLE = new Set(["action", "interaction", "anomaly"]);
+const REVIEWABLE = new Set(["action", "interaction", "anomaly", "imu", "fusion"]);
+const SENSOR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall", "false_alarm"];
 
 function Feedback({ ev, onDone }: { ev: EventRow; onDone: (e: EventRow) => void }) {
   const { data: labels } = useApi<LabelSet>("/api/actions/labels");
   const task = (ev.data?.task as "action" | "interaction") ?? (ev.category === "interaction" ? "interaction" : "action");
-  const list = (labels ?? DEFAULT_LABELS)[task] ?? DEFAULT_LABELS.action;
+  // Wearable/fusion events are reviewed through the sensor thread's endpoint and HAR label set.
+  const sensor = ev.category === "imu" || ev.category === "fusion";
+  const list = sensor ? SENSOR_LABELS : (labels ?? DEFAULT_LABELS)[task] ?? DEFAULT_LABELS.action;
   const [wrong, setWrong] = useState(false);
   const [label, setLabel] = useState(list[0]);
   const [busy, setBusy] = useState(false);
@@ -26,9 +29,10 @@ function Feedback({ ev, onDone }: { ev: EventRow; onDone: (e: EventRow) => void 
   async function send(correct: boolean) {
     setBusy(true);
     try {
-      const out = await post<EventRow>(`/api/events/${ev.id}/feedback`, { correct, label: correct && ev.category !== "anomaly" ? null : label });
+      const url = sensor ? `/api/sensors/feedback/${ev.id}` : `/api/events/${ev.id}/feedback`;
+      const out = await post<EventRow>(url, { correct, label: correct && ev.category !== "anomaly" ? null : label });
       toast.success(correct ? "Confirmed. Thanks, this improves the model." : `Corrected to "${titleCase(label)}"`, { description: "Saved as a training sample." });
-      onDone(out ?? ev); setWrong(false);
+      onDone(out && "id" in out ? out : { ...ev, data: { ...ev.data, feedback: { correct, label: correct ? null : label } } }); setWrong(false);
     } catch (e) {
       toast.error([404, 405].includes((e as ApiError).status) ? "Feedback endpoint not available on this server yet" : (e as Error).message);
     } finally { setBusy(false); }

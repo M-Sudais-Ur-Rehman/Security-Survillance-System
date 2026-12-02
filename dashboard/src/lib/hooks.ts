@@ -25,7 +25,7 @@ export function useApi<T>(path: string | null, deps: DependencyList = [], opts: 
   return { data, setData, loading, error, reload: load };
 }
 
-export interface ServerInfo { lan_ips: string[]; port: number; scheme: string; phone_url?: string; hostname?: string }
+export interface ServerInfo { lan_ips: string[]; port: number; scheme: string; phone_base_url?: string; sensor_page?: string; hostname?: string }
 
 /** LAN address phones should use. Prefers the backend's /api/server-info, else guesses from the browser URL. */
 export function useServerInfo() {
@@ -34,8 +34,10 @@ export function useServerInfo() {
   const guessPort = location.port === "5173" ? 8000 : Number(location.port || (location.protocol === "https:" ? 443 : 80));
   const isLocal = ["localhost", "127.0.0.1", "::1"].includes(location.hostname);
   const lan = data?.lan_ips?.find((ip) => !ip.startsWith("127.")) ?? (isLocal ? null : location.hostname);
-  const host = override || (lan ? `${lan}:${data?.port ?? guessPort}` : null);
-  const scheme = data?.scheme ?? "https";
+  const serverBase = data?.phone_base_url?.replace(/\/$/, "");
+  const serverHost = serverBase && !/localhost|127\.0\.0\.1/.test(serverBase) ? serverBase.replace(/^https?:\/\//, "") : null;
+  const host = override || serverHost || (lan ? `${lan}:${data?.port ?? guessPort}` : null);
+  const scheme = serverBase?.startsWith("http://") ? "http" : data?.scheme ?? "https";
   return {
     info: data,
     host,
