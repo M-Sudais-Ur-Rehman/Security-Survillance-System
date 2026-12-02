@@ -13,7 +13,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <AuthProvider>
         <App />
       </AuthProvider>
-      <Toaster position="top-right" theme="dark" richColors={false} closeButton visibleToasts={5} />
+      <Toaster position="bottom-right" theme="dark" richColors={false} closeButton visibleToasts={5} />
     </BrowserRouter>
   </React.StrictMode>,
 );

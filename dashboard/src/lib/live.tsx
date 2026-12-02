@@ -82,6 +82,18 @@ class LiveStore {
     } catch { /* offline: keep last list */ }
   }
 
+  /** Seed the live feed with recent history so badges/counters are right straight after login or reload. */
+  async loadRecentEvents() {
+    try {
+      const since = new Date(Date.now() - 24 * 3600e3).toISOString();
+      const rows = await api<EventRow[]>(`/api/events?since=${encodeURIComponent(since)}&limit=300`);
+      const known = new Set(this.state.events.map((e) => e.id));
+      const events = [...this.state.events, ...rows.filter((r) => !known.has(r.id))]
+        .sort((a, b) => b.id - a.id).slice(0, 300);
+      this.set({ events });
+    } catch { /* ignore */ }
+  }
+
   ingestEvent(raw: Record<string, unknown>, isAlert: boolean) {
     const e: LiveEvent = {
       id: raw.id as number, ts: raw.ts as string, device_id: (raw.device_id as number) ?? null,
@@ -204,6 +216,7 @@ class LiveStore {
     };
     open();
     this.refreshDevices();
+    this.loadRecentEvents();
     return () => { closed = true; clearTimeout(timer); this.ws?.close(); };
   }
 

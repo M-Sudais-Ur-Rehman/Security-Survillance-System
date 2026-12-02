@@ -175,7 +175,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
           </div>
           <button onClick={() => setPaletteOpen(true)}
             className="ml-auto flex h-9 w-full max-w-xs items-center gap-2 rounded-lg border border-line bg-bg-panel/60 px-3 text-sm text-slate-500 hover:border-line-strong sm:ml-6 lg:ml-10">
-            <Search size={15} /> <span className="flex-1 text-left">Jump to…</span> <Kbd>Ctrl K</Kbd>
+            <Search size={15} /> <span className="flex-1 text-left">Jump to…</span> <span className="hidden sm:inline"><Kbd>Ctrl K</Kbd></span>
           </button>
           <div className="ml-auto flex items-center gap-2 sm:gap-3">
             <div className={cn("hidden items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs sm:flex", connected ? "border-emerald-500/30 bg-emerald-500/5 text-emerald-300" : "border-red-500/40 bg-red-500/10 text-red-300")}>

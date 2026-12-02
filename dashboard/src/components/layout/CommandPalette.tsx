@@ -32,7 +32,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
       <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-bg-panel shadow-2xl animate-fade-in" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-3 border-b border-line px-4">
           <Search size={18} className="text-slate-500" />
-          <input ref={input} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search pages and devices…"
+          <input ref={input} autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search pages and devices…"
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setIdx((i) => Math.min(i + 1, items.length - 1)); }
               if (e.key === "ArrowUp") { e.preventDefault(); setIdx((i) => Math.max(i - 1, 0)); }

@@ -30,7 +30,7 @@ function Feedback({ ev, onDone }: { ev: EventRow; onDone: (e: EventRow) => void 
       toast.success(correct ? "Confirmed. Thanks, this improves the model." : `Corrected to "${titleCase(label)}"`, { description: "Saved as a training sample." });
       onDone(out ?? ev); setWrong(false);
     } catch (e) {
-      toast.error((e as ApiError).status === 404 ? "Feedback endpoint not available on this server yet" : (e as Error).message);
+      toast.error([404, 405].includes((e as ApiError).status) ? "Feedback endpoint not available on this server yet" : (e as Error).message);
     } finally { setBusy(false); }
   }
   return (
