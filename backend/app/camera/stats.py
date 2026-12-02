@@ -72,6 +72,7 @@ class StreamStats:
     sharpness: float | None = None    # variance of Laplacian
     low_light: bool = False
     enhanced: bool = False
+    tamper: str | None = None          # covered | defocused | moved (app/camera/tamper.py)
     rtt_ms: float | None = None
     clock_offset_ms: float | None = None  # server_clock - phone_clock
     _in: _Rate = field(default_factory=_Rate)
@@ -169,6 +170,8 @@ class StreamStats:
                 out.append("low_fps")
         if self.latency_ms is not None and self.latency_ms > 1500:
             out.append("high_latency")
+        if self.tamper:
+            out.append(f"tamper_{self.tamper}")
         if self.low_light:
             out.append("low_light")
         if self.sharpness is not None and self.sharpness < 15:
@@ -192,5 +195,5 @@ class StreamStats:
             "uptime_s": r(now - self.connected_since, 0) if self.connected and self.connected_since else 0,
             "width": self.width, "height": self.height,
             "brightness": r(self.brightness, 0), "sharpness": r(self.sharpness, 0),
-            "low_light": self.low_light, "enhanced": self.enhanced,
+            "low_light": self.low_light, "enhanced": self.enhanced, "tamper": self.tamper,
         }

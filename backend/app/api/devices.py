@@ -15,7 +15,8 @@ from ..camera.sources import parse_source, probe_usb, redact, test_source
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import Device, SensorSample, User
-from ..schemas import DeviceCreate, DeviceOut, DeviceUpdate, SourceTest, StreamConfigIn
+from ..camera.privacy import BLUR_MODES
+from ..schemas import DeviceCreate, DeviceOut, DeviceUpdate, PrivacyIn, SourceTest, StreamConfigIn
 from ..services.pipeline import manager
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
@@ -50,6 +51,13 @@ def _validate_source(kind: str, source: str | None) -> None:
 def get_server_info(request: Request, _: User = Depends(get_current_user)):
     """LAN address phones should use (the dashboard may be open on localhost)."""
     return server_info(request.headers.get("host"))
+
+
+@info_router.get("/api/reid/recent")
+def reid_recent(minutes: float = 30, _: User = Depends(get_current_user)):
+    """People seen in the last N minutes with their global ID and where/when they were seen."""
+    from ..ml.reid import get_reid
+    return get_reid().recent(minutes)
 
 
 @info_router.get("/api/cameras/health")
@@ -128,6 +136,26 @@ async def restart_device(device_id: int, db: Session = Depends(get_db), _: User 
     else:
         raise HTTPException(409, "phone is not connected")
     return {"ok": True}
+
+
+@router.put("/{device_id}/privacy", response_model=DeviceOut)
+async def set_privacy(device_id: int, body: PrivacyIn, db: Session = Depends(get_db),
+                      _: User = Depends(require_role("admin"))):
+    """Privacy zones (blacked out everywhere and ignored by detectors) and face anonymisation."""
+    d = db.get(Device, device_id)
+    if not d:
+        raise HTTPException(404)
+    if body.blur_faces not in BLUR_MODES:
+        raise HTTPException(400, f"blur_faces must be one of {BLUR_MODES}")
+    for poly in body.masks:
+        if len(poly) < 3 or any(len(pt) != 2 or not (0 <= pt[0] <= 1 and 0 <= pt[1] <= 1) for pt in poly):
+            raise HTTPException(400, "each mask needs >= 3 points with normalised 0-1 coordinates")
+    d.privacy_masks, d.blur_faces = body.masks, body.blur_faces
+    db.commit()
+    p = manager.pipelines.get(device_id)
+    if p:
+        p.set_privacy(body.masks, body.blur_faces)
+    return _out(d)
 
 
 @router.post("/{device_id}/stream-config")

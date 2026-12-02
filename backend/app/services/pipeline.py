@@ -31,9 +31,13 @@ import numpy as np
 from sqlalchemy import select
 
 from ..camera.adaptive import AdaptiveController
+from concurrent.futures import ThreadPoolExecutor
+
 from ..camera.enhance import LowLightEnhancer, measure
+from ..camera.privacy import PrivacyFilter
 from ..camera.sources import CaptureSource
 from ..camera.stats import StreamStats
+from ..camera.tamper import TamperDetector
 from ..config import settings
 from ..db import SessionLocal
 from ..ml.geofence import point_in_polygon
@@ -74,8 +78,11 @@ class FrameItem:
 
 
 class DevicePipeline:
-    def __init__(self, device_id: int, name: str, kind: str = "phone") -> None:
+    def __init__(self, device_id: int, name: str, kind: str = "phone", privacy_masks: list | None = None,
+                 blur_faces: str | None = "off") -> None:
         self.device_id = device_id
+        self.privacy = PrivacyFilter(privacy_masks or [], blur_faces or "off")
+        self._privacy_exec: ThreadPoolExecutor | None = None
         self.name = name
         self.kind = kind
         target = settings.phone_max_fps if kind == "phone" else min(settings.live_fps, 15.0)
@@ -85,6 +92,8 @@ class DevicePipeline:
         self.enhancer = LowLightEnhancer(settings.low_light_threshold, settings.low_light_threshold + 15,
                                          settings.low_light_enhance)
         self.imu = IMUAnalyzer()
+        # handheld phones move all the time: only covered/defocused are meaningful for them
+        self.tamper = TamperDetector(check_moved=kind != "phone") if settings.tamper_detection else None
         self.recorder = DeviceRecorder(device_id)
         self.latest: FrameItem | None = None
         self.frame_event = asyncio.Event()
@@ -96,7 +105,8 @@ class DevicePipeline:
         self.last_det_ts = 0.0
         self.next_live = 0.0
         self.conn = None                 # active phone WebSocket
-        self.hello: dict = {}            # last hello message from the phone (camera info, user agent)
+        self.hello: dict = {}
+        self._dark_ticks = 0            # last hello message from the phone (camera info, user agent)
         self.source: CaptureSource | None = None
         self.close_handle: asyncio.TimerHandle | None = None
         self.timings: dict[str, float] = {}
@@ -124,6 +134,39 @@ class DevicePipeline:
     # ---------- inputs ----------
     def on_frame(self, jpeg: bytes, t_capture_ms: float | None = None, seq: int | None = None,
                  img: np.ndarray | None = None) -> None:
+        if self.privacy.active:
+            # decode -> mask zones / pixelate faces -> re-encode off the event loop, in arrival order
+            if self._privacy_exec is None:
+                self._privacy_exec = ThreadPoolExecutor(1, thread_name_prefix=f"privacy{self.device_id}")
+            fut = self.loop.run_in_executor(self._privacy_exec, self._apply_privacy, jpeg, img)
+            fut.add_done_callback(lambda f: self._accept_private(f, t_capture_ms, seq))
+            return
+        self._accept(jpeg, t_capture_ms, seq, img)
+
+    def _apply_privacy(self, jpeg: bytes, img: np.ndarray | None) -> tuple[bytes, np.ndarray | None]:
+        raw = img if img is not None else _decode(jpeg)
+        if raw is None:
+            return jpeg, img
+        zoned = self.privacy.mask_zones(raw)
+        boxes = self.privacy.faces_to_blur(self.last_dets)
+        if not boxes and zoned is raw:
+            return jpeg, raw
+        out = PrivacyFilter.pixelate(zoned.copy(), boxes) if boxes else zoned
+        return cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes(), zoned
+
+    def _accept_private(self, fut, t_capture_ms: float | None, seq: int | None) -> None:
+        try:
+            jpeg, img = fut.result()
+        except Exception:
+            log.exception("privacy filter failed on device %s", self.device_id)
+            self.stats.decode_errors += 1
+            return
+        self._accept(jpeg, t_capture_ms, seq, img)
+
+    def set_privacy(self, masks: list, blur_faces: str) -> None:
+        self.privacy.configure(masks, blur_faces)
+
+    def _accept(self, jpeg: bytes, t_capture_ms: float | None, seq: int | None, img: np.ndarray | None) -> None:
         now = time.time()
         self.stats.on_frame(len(jpeg), t_capture_ms, now)
         if self.latest is not None and not self.latest.claimed:
@@ -266,13 +309,16 @@ class DevicePipeline:
         brightness, sharpness = measure(img)
         det_img, enhanced = self.enhancer(img, brightness)
         self.stats.on_quality(brightness, sharpness, self.enhancer.active, enhanced)
+        events: list[DetectedEvent] = []
+        if self.tamper is not None:
+            events += self.tamper.update(img, now)
+            self.stats.tamper = self.tamper.state
         if not settings.ml_enabled or self.pose is None:
-            return [], [], (w, h)
+            return [], events, (w, h)
         t = time.time()
         dets = self.pose(det_img)
         self.timings["pose_ms"] = (time.time() - t) * 1000
         self.actions(dets, now)
-        events: list[DetectedEvent] = []
         face_only, face_events = self.faces(det_img, dets, now)
         self.timings.update(self.faces.timings)
         events += face_events
@@ -282,6 +328,11 @@ class DevicePipeline:
                 events.append(DetectedEvent("action", d.action, d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
         events += self.anomalies(dets, now)
+        if settings.reid_enabled:
+            from ..ml.reid import get_reid
+            t = time.time()
+            events += get_reid().observe(self.device_id, self.name, dets + face_only, det_img, now)
+            self.timings["reid_ms"] = (time.time() - t) * 1000
         return dets + face_only, events, (w, h)
 
     # ---------- health / adaptation ----------
@@ -297,6 +348,15 @@ class DevicePipeline:
             if self.adaptive:
                 snap["stream_config"] = self.adaptive.cfg.to_msg()
             hub.publish(snap, self.device_id)
+            # dark scene on a phone that has a flashlight: ask it to turn the torch on (once per
+            # dark episode; never off automatically, the torch itself makes the scene bright)
+            if self.kind == "phone" and self.conn is not None and settings.auto_torch:
+                if self.stats.low_light:
+                    self._dark_ticks += 1
+                    if self._dark_ticks == 5 and (self.hello.get("camera") or {}).get("torch"):
+                        await self.send_phone({"type": "torch", "on": True, "reason": "low_light"})
+                else:
+                    self._dark_ticks = 0
             if self.adaptive and self.conn is not None and tick % int(AdaptiveController.ADJUST_EVERY) == 0:
                 msg = self.adaptive.update(net_latency_ms=self.stats._net.value, rtt_ms=self.stats.rtt_ms,
                                            fps_in=self.stats.fps_in, fps_proc=self.stats.fps_proc,
@@ -330,6 +390,8 @@ class DevicePipeline:
             self.source.stop()
         self.recorder.stop()
         self.recorder.executor.shutdown(wait=False)  # queued writes + close still run
+        if self._privacy_exec:
+            self._privacy_exec.shutdown(wait=False)
 
 
 def jpeg_size(jpeg: bytes) -> tuple[int, int] | None:
@@ -362,7 +424,8 @@ class PipelineManager:
     def get_or_create(self, device: Device) -> DevicePipeline:
         p = self.pipelines.get(device.id)
         if p is None:
-            p = DevicePipeline(device.id, device.name, getattr(device, "kind", None) or "phone")
+            p = DevicePipeline(device.id, device.name, getattr(device, "kind", None) or "phone",
+                               getattr(device, "privacy_masks", None), getattr(device, "blur_faces", None))
             self.pipelines[device.id] = p
         if p.close_handle:  # reconnected within the grace period
             p.close_handle.cancel()

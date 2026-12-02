@@ -106,7 +106,52 @@ every frame ─► recorder (pre-event ring buffer, real-time MP4 retiming)
 - **License:** the InsightFace packs are for non-commercial research. For a commercial deployment,
   use a licensed ArcFace-compatible ONNX model (112×112 input, 512-d output) with the same code.
 
-## 6. Health and monitoring
+## 6. Tamper detection, privacy and cross-camera re-ID
+
+**Tamper detection** (`app/camera/tamper.py`, `TAMPER_DETECTION=true`). Each camera learns a
+reference view of its scene, as a 64×48 thumbnail with a contrast-normalised detail level. An event
+is raised when a condition lasts 4 s:
+
+| Event | Meaning |
+|---|---|
+| `covered` | The image is uniform and the scene structure is gone |
+| `defocused` | Detail collapsed while the layout is still there |
+| `moved` | The view no longer matches the reference |
+| `cleared` | The camera is back to normal |
+
+- A "moved" camera that stays in its new position is re-learned after 30 s.
+- Phones only check covered and defocused, because handheld phones move all the time.
+- Tamper alerts are on by default (covered and moved are high, defocused is medium), and the
+  health badge turns red.
+- Tested on 6 public clips: no false alarms, including a simulated nightfall. All three tamper
+  types were caught within 6 s.
+
+**Privacy** (`app/camera/privacy.py`). Set it per camera on Devices → **Privacy**, or with
+`PUT /api/devices/{id}/privacy`.
+- **Zones** are polygons, blacked out in the live view, recordings and snapshots, and ignored by
+  the detectors.
+- **Face blur** (`off` / `unknown` / `all`) pixelates faces in everything that leaves the analysis
+  stage. Recognition still runs on the original frame, so watch-list matches keep working.
+
+**Cross-camera re-ID** (`app/ml/reid.py`, `REID_ENABLED=true`).
+- Every person whose face has been seen gets a global ID (`G12`). The ID links their tracks
+  across cameras and across re-entries.
+- Each link raises a `reid/seen_again` event with the previous camera and the time gap.
+  `GET /api/reid/recent` returns everyone with their sightings (where and how long).
+- Cues, strongest first:
+  1. Enrolled identity.
+  2. The track-averaged ArcFace embedding of unknown faces (threshold 0.45 plus a margin).
+  3. An optional body re-ID network: drop an OSNet/LMBN ONNX model (input 256×128) at
+     `models/reid.onnx`.
+- Generic ImageNet features and colour histograms were measured on the same clips and rejected:
+  they rated different people in one scene as more similar than the same person over time.
+- In a two-phone test the woman was linked from camera 1 to camera 2 (similarity 0.83), the man
+  got his own ID, and unrelated clips produced no links.
+
+**Low light**: if a phone's scene stays dark for 5 s and the phone has a flashlight, the server
+asks it to switch the flashlight on. The phone page has an option to turn this off.
+
+## 7. Health and monitoring
 
 Each camera has `StreamStats` (`app/camera/stats.py`):
 - `state`: ok / degraded / stalled / offline
@@ -124,7 +169,7 @@ Tools:
 - `scripts/simulate_phone.py`: one or more fake phones with the real protocol; falls back to a test pattern.
 - `scripts/export_models.py`: manual OpenVINO, ONNX or TensorRT export.
 
-## 7. Tuning cheat-sheet
+## 8. Tuning cheat-sheet
 
 | Machine | Settings |
 |---|---|

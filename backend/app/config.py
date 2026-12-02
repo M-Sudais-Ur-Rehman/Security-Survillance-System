@@ -41,8 +41,16 @@ class Settings(BaseSettings):
     face_min_score: float = 0.6
     face_every_n: int = 1          # run the face detector every N analysed frames
 
+    # Cross-camera re-identification (app/ml/reid.py)
+    reid_enabled: bool = True
+    reid_face_threshold: float = 0.45   # track-averaged ArcFace similarity to link two sightings
+    reid_body_threshold: float = 0.70   # only used if models/reid.onnx (person re-ID network) exists
+    reid_window_minutes: float = 30.0
+
     # Camera ingest
+    tamper_detection: bool = True      # covered / defocused / moved camera alerts
     low_light_enhance: bool = True
+    auto_torch: bool = True            # ask phones to switch their flashlight on in the dark
     low_light_threshold: float = 70.0  # mean luma below which detector input is enhanced
     live_fps: float = 15.0             # max frames/s pushed to dashboards per camera
     phone_max_fps: float = 15.0

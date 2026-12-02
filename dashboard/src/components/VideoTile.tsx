@@ -33,7 +33,7 @@ export default function VideoTile({ deviceId, name }: { deviceId: number; name: 
           const [a, b, c2, e] = [d.face_bbox[0] * f.width, d.face_bbox[1] * f.height, d.face_bbox[2] * f.width, d.face_bbox[3] * f.height];
           ctx.strokeStyle = d.person_id ? "#f59e0b" : "#a78bfa"; ctx.lineWidth = 1; ctx.strokeRect(a, b, c2 - a, e - b); ctx.lineWidth = 2;
         }
-        const label = `#${d.track_id} ${d.action}${d.person_name ? " · " + d.person_name : ""}`;
+        const label = `#${d.track_id}${d.global_id ? " " + d.global_id : ""} ${d.action}${d.person_name ? " · " + d.person_name : ""}`;
         ctx.fillStyle = color; ctx.fillRect(x1, y1 - 18, ctx.measureText(label).width + 8, 18);
         ctx.fillStyle = "#000"; ctx.fillText(label, x1 + 4, y1 - 4);
         if (d.keypoints) {
@@ -58,11 +58,11 @@ export default function VideoTile({ deviceId, name }: { deviceId: number; name: 
         <b>{name}</b>
         <span>{info.people} people · {info.latency} ms</span>
         {h && (
-          <span className={`health ${h.state}`} title={[
+          <span className={`health ${h.tamper ? "stalled" : h.state}`} title={[
             `${h.fps_in} fps in, ${h.fps_proc} fps analysed`, `latency ${h.latency_ms ?? "-"} ms, model ${h.infer_ms ?? "-"} ms`,
             `${h.width}x${h.height}, ${h.kbps} kb/s, dropped ${h.dropped}, reconnects ${h.reconnects}`,
             h.problems.length ? `problems: ${h.problems.join(", ")}` : "", h.last_error ? `last error: ${h.last_error}` : ""].filter(Boolean).join("\n")}>
-            {h.state}{h.low_light ? " · low light" : ""} · {h.fps_in}/{h.fps_proc} fps
+            {h.tamper ? `TAMPER: ${h.tamper}` : h.state}{h.low_light ? " · low light" : ""} · {h.fps_in}/{h.fps_proc} fps
           </span>
         )}
         {info.recording && <span className="rec">● REC</span>}

@@ -4,6 +4,7 @@ export interface User { id: number; username: string; role: Role; is_active: boo
 export interface Device {
   id: number; name: string; token: string; last_seen: string | null; last_lat: number | null; last_lon: number | null; online: boolean;
   kind: "phone" | "usb" | "rtsp" | "http" | "file"; source: string | null; enabled: boolean; state: "ok" | "degraded" | "stalled" | "offline";
+  privacy_masks: [number, number][][] | null; blur_faces: "off" | "unknown" | "all" | null;
 }
 export interface ServerInfo { lan_ips: string[]; port: number; scheme: string; phone_base_url: string; sensor_page: string }
 export interface EventRow {

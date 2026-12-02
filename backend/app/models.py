@@ -31,6 +31,8 @@ class Device(Base):
     kind: Mapped[str] = mapped_column(String(16), default="phone")  # phone | usb | rtsp | http | file
     source: Mapped[str | None] = mapped_column(String(512), nullable=True)  # USB index, rtsp:// / http:// URL, file path
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    privacy_masks: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [[[x,y],...], ...] normalised polygons
+    blur_faces: Mapped[str | None] = mapped_column(String(8), default="off")  # off | unknown | all
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -86,7 +88,7 @@ class Event(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), index=True, nullable=True)
-    category: Mapped[str] = mapped_column(String(16), index=True)  # person | action | anomaly | interaction | imu | geofence | system
+    category: Mapped[str] = mapped_column(String(16), index=True)  # person | action | anomaly | interaction | imu | geofence | tamper | system
     type: Mapped[str] = mapped_column(String(32), index=True)  # e.g. face_match, fall, running, loitering, fight
     severity: Mapped[str] = mapped_column(String(8), default="low")
     track_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

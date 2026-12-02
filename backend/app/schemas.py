@@ -45,6 +45,11 @@ class SourceTest(BaseModel):
     kind: str | None = None
 
 
+class PrivacyIn(BaseModel):
+    masks: list[list[list[float]]] = []   # polygons of normalised [x, y] points
+    blur_faces: str = "off"               # off | unknown | all
+
+
 class StreamConfigIn(BaseModel):
     auto: bool = False
     fps: float | None = None
@@ -64,6 +69,8 @@ class DeviceOut(ORM):
     last_lon: float | None
     online: bool = False
     state: str = "offline"       # ok | degraded | stalled | offline (camera health)
+    privacy_masks: list | None = None
+    blur_faces: str | None = "off"
 
 
 class PersonOut(ORM):

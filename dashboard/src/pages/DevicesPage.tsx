@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { api, Device, fmtTs, getToken, ServerInfo } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useLive } from "../lib/live";
+import PrivacyEditor from "../components/PrivacyEditor";
 
 const KIND_LABEL: Record<string, string> = { phone: "Phone", usb: "USB webcam", rtsp: "RTSP / IP camera", http: "HTTP / MJPEG stream", file: "Video file" };
 const SOURCE_HINT: Record<string, string> = {
@@ -28,6 +29,7 @@ export default function DevicesPage() {
   const [form, setForm] = useState({ name: "", kind: "phone", source: "" });
   const [test, setTest] = useState<{ ok: boolean; error?: string; width?: number; height?: number; fps?: number; preview?: string } | null>(null);
   const [qrFor, setQrFor] = useState<number | null>(null);
+  const [privacyFor, setPrivacyFor] = useState<Device | null>(null);
   const [err, setErr] = useState("");
   const isAdmin = user?.role === "admin";
   const load = () => api<Device[]>("/api/devices").then(setDevices);
@@ -73,6 +75,7 @@ export default function DevicesPage() {
         </form>
       )}
       {err && <p className="muted">{err}</p>}
+      {privacyFor && <PrivacyEditor device={privacyFor} onClose={() => { setPrivacyFor(null); load(); }} />}
       {test && (
         <div className="card">
           {test.ok ? <>Source works: {test.width}x{test.height} @ {test.fps || "?"} fps {test.preview && <img className="preview" src={test.preview} />}</> : <>Test failed: {test.error}</>}
@@ -103,6 +106,7 @@ export default function DevicesPage() {
                 <td>
                   {user?.role !== "viewer" && <button className="link" onClick={() => api(`/api/devices/${d.id}/restart`, { method: "POST" }).then(load).catch((e) => setErr(e.message))}>Restart</button>}
                   {isAdmin && d.kind !== "phone" && <button className="link" onClick={() => api(`/api/devices/${d.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !d.enabled }) }).then(load)}>{d.enabled ? "Disable" : "Enable"}</button>}
+                  {isAdmin && <button className="link" onClick={() => setPrivacyFor(d)}>Privacy{d.privacy_masks?.length || (d.blur_faces && d.blur_faces !== "off") ? " ✓" : ""}</button>}
                   {isAdmin && <button className="link" onClick={() => api(`/api/devices/${d.id}`, { method: "DELETE" }).then(load)}>Delete</button>}
                 </td>
               </tr>

@@ -48,6 +48,7 @@ class FaceStage:
         self.face_tracks: dict[int, tuple[tuple[float, float, float, float], float]] = {}  # id -> (bbox, last_seen)
         self.last_seen: dict[int, float] = {}
         self.timings: dict[str, float] = {}
+        self.embed_count: dict[int, int] = {}
 
     @property
     def available(self) -> bool:
@@ -111,11 +112,19 @@ class FaceStage:
             # 2) quality gate + embedding + voting
             t0 = time.time()
             has_gallery = bool(self.rec.gallery_ids)
+            # cross-camera re-ID also needs embeddings of unknown faces (ArcFace only: SFace is too weak)
+            reid = settings.reid_enabled and (self.rec.model_name or "").startswith("arcface")
             for d, face in pairs:
-                want = has_gallery and self.voter.should_embed(d.track_id, self.frame_no)
+                # re-ID: dense embeddings until the track is characterised, then a periodic refresh
+                n = self.embed_count.get(d.track_id, 0)
+                want_reid = reid and (n < 4 or self.frame_no % 5 == 0)
+                want = want_reid or (has_gallery and self.voter.should_embed(d.track_id, self.frame_no))
                 self.rec.analyze(img, face, want_embedding=want)
                 d.face_bbox, d.face_quality = face.bbox, face.quality
+                d.face_embedding = face.embedding
                 if face.embedding is not None:
+                    self.embed_count[d.track_id] = n + 1
+                if face.embedding is not None and has_gallery:
                     ranked = self.rec.match(face.embedding)
                     ident, newly = self.voter.add(d.track_id, ranked, self.frame_no)
                     if newly and ident:
@@ -146,4 +155,5 @@ class FaceStage:
         stale = {t for t, seen in self.last_seen.items() if now - seen > IDENTITY_TTL}
         for t in stale:
             del self.last_seen[t]
+            self.embed_count.pop(t, None)
         self.voter.forget(set(self.last_seen))

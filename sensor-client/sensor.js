@@ -21,7 +21,7 @@
   const store = (k, v) => (v === undefined ? localStorage.getItem("sensor." + k) : localStorage.setItem("sensor." + k, v));
   $("token").value = params.get("token") || store("token") || localStorage.getItem("sensorToken") || "";
   for (const id of ["resolution", "rotation", "maxFps"]) if (store(id)) $(id).value = store(id);
-  for (const id of ["useCam", "useGps", "useImu", "autoStart"]) if (store(id) !== null) $(id).checked = store(id) === "1";
+  for (const id of ["useCam", "useGps", "useImu", "autoStart", "autoTorch"]) if (store(id) !== null) $(id).checked = store(id) === "1";
 
   const QUEUE_MAX = 600;          // JSON messages kept while offline (~2 min of GPS+IMU)
   const DEAD_LINK_MS = 8000;
@@ -88,6 +88,9 @@
         case "sping": rawSend({ type: "spong", t: msg.t, pt: Date.now() }); break;
         case "pong": $("rtt").textContent = Date.now() - msg.t; break;
         case "restart_camera": cam?.reopen(); break;
+        case "torch":
+          if ($("autoTorch").checked && cam) cam.setTorch(!!msg.on).then((ok) => { if (ok) $("overlay").textContent = msg.on ? "flashlight on (dark scene)" : ""; });
+          break;
       }
       emit(msg);
     };
@@ -242,7 +245,7 @@
     if (!token) { banner("Enter the device token, or open the link / QR code from the dashboard's Devices page."); return; }
     store("token", token);
     for (const id of ["resolution", "rotation", "maxFps"]) store(id, $(id).value);
-    for (const id of ["useCam", "useGps", "useImu", "autoStart"]) store(id, $(id).checked ? "1" : "0");
+    for (const id of ["useCam", "useGps", "useImu", "autoStart", "autoTorch"]) store(id, $(id).checked ? "1" : "0");
     store("camera", $("cameraSelect").value);
     stopped = false;
 

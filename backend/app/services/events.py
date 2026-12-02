@@ -25,6 +25,9 @@ DEFAULT_ALERTS = {
     ("interaction", "fight"): "high",
     ("person", "face_match"): "high",
     ("geofence", "breach"): "high",
+    ("tamper", "covered"): "high",
+    ("tamper", "moved"): "high",
+    ("tamper", "defocused"): "medium",
 }
 
 
