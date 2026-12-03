@@ -19,13 +19,27 @@ router = APIRouter(prefix="/api/persons", tags=["persons"])
 
 
 def reload_gallery() -> int:
-    """Load all embeddings into the in-memory gallery used by the live pipeline."""
+    """Load all embeddings into the in-memory gallery used by the live pipeline.
+
+    Embeddings made by a different face model (e.g. after switching SFace -> ArcFace or
+    buffalo_s -> buffalo_l) are not comparable, so they are recomputed from the stored photos."""
+    rec = get_face_recognizer()
     with SessionLocal() as db:
+        if rec.available:
+            stale = [f for f in db.scalars(select(FaceEmbedding)) if f.model != rec.model_name]
+            for f in stale:
+                img = cv2.imread(f.image_path)
+                emb = rec.embed_largest(img) if img is not None else None
+                if emb is None:
+                    continue
+                f.embedding, f.model = emb.astype(np.float32).tobytes(), rec.model_name
+            if stale:
+                db.commit()
         rows = db.execute(select(FaceEmbedding.person_id, Person.name, FaceEmbedding.embedding)
                           .join(Person, Person.id == FaceEmbedding.person_id)).all()
     gallery = [(pid, name, np.frombuffer(emb, dtype=np.float32)) for pid, name, emb in rows]
-    get_face_recognizer().set_gallery(gallery)
-    return len(gallery)
+    rec.set_gallery(gallery)
+    return len(rec.gallery_ids)
 
 
 def _out(p: Person) -> PersonOut:
@@ -50,21 +64,25 @@ async def enroll(name: str = Form(...), category: str = Form("watchlist"), notes
     person = Person(name=name, category=category, notes=notes)
     db.add(person)
     db.flush()
+    problems = []
     for photo in photos:
         data = await photo.read()
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
+            problems.append(f"{photo.filename}: not an image")
             continue
-        emb = rec.embed_largest(img)
+        emb, status = rec.enroll_face(img, strict=True)
         if emb is None:
+            problems.append(f"{photo.filename}: {status}")
             continue
         path = settings.faces_dir / f"{person.id}_{uuid.uuid4().hex[:8]}.jpg"
         path.write_bytes(data)
-        db.add(FaceEmbedding(person_id=person.id, embedding=emb.astype(np.float32).tobytes(), image_path=str(path)))
+        db.add(FaceEmbedding(person_id=person.id, embedding=emb.astype(np.float32).tobytes(), image_path=str(path),
+                             model=rec.model_name))
     db.flush()
     if not person.faces:
         db.rollback()
-        raise HTTPException(400, "No face found in the uploaded photos")
+        raise HTTPException(400, "No usable face in the uploaded photos: " + "; ".join(problems))
     db.commit()
     reload_gallery()
     return _out(person)

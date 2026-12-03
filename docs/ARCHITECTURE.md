@@ -97,7 +97,7 @@ sequenceDiagram
   Ph->>WS: {"type":"gps",...} (on change)
   WS->>PL: geofence check
   PL->>HB: {"type":"gps",...}
-  loop at PROCESS_FPS (default 5)
+  loop at PROCESS_FPS (default 10)
     PL->>PL: pose+track → actions → face → interactions → anomalies
     PL->>HB: {"type":"frame", jpeg, detections}
     PL->>EV: DetectedEvent[]
@@ -130,7 +130,7 @@ Key design decisions:
 | HTTPS | **mkcert** cert for the laptop's LAN IP (or **ngrok** tunnel) | Browsers only expose sensors in a secure context. |
 | Backend | Python 3.12, FastAPI, Uvicorn | Async WebSockets plus the Python ML ecosystem. |
 | Detection + tracking | **Ultralytics YOLO11n-pose** + ByteTrack | One pass gives person boxes, 17 keypoints for every person, and stable track IDs. |
-| Pose / actions | Keypoint rules (`ml/actions.py`) | No training needed for the demo. An optional sequence classifier can come later (see 5.3). |
+| Pose / actions | Learned **ST-GCN** / gradient-boosting classifiers on 2 s keypoint windows, per person and per pair, retrained from operator feedback (`ml/learning/`, see [ACTION_LEARNING.md](ACTION_LEARNING.md)); keypoint rules (`ml/actions.py`) stay as the v0 fallback | Rules confused sitting/standing and punching/loitering in live tests; a learned model improves with every correction. |
 | Face recognition | OpenCV **YuNet** (detect) + **SFace** (embed) | ONNX models shipped with `opencv-python`; no dlib build problems on Windows. |
 | DB | SQLAlchemy 2 + **SQLite** (switch to Postgres via `DATABASE_URL`) | Zero setup. |
 | Video storage | MP4 H.264 via `imageio-ffmpeg` (bundled ffmpeg) | Plays directly in the browser's `<video>` tag and supports seeking. |
@@ -238,8 +238,7 @@ Alerts are pushed live (with a browser notification), stored with a snapshot, an
 
 ### 5.3 Extension points (if time allows)
 
-* Train a small **action classifier** (1D-CNN or GRU on 30-frame keypoint sequences) on your own recorded clips,
-  and swap it into `ActionRecognizer.classify`.
+* ~~Train an action classifier on keypoint sequences~~: done, see [ACTION_LEARNING.md](ACTION_LEARNING.md).
 * **Re-identification** across phones (appearance embeddings) for cross-camera tracking.
 * **Sensor fusion**: link the wearer's IMU fall with a camera `fall` within 2 s for higher confidence.
 

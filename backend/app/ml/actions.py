@@ -86,9 +86,15 @@ class ActionRecognizer:
         hips = [(t, hy) for t, *_rest in hist for hy in [_rest[3]] if hy is not None]
         if len(hips) >= 3 and hips[-1][0] - hips[0][0] > 0.3:
             recent = [hy for t, hy in hips if hips[-1][0] - t <= 1.0]
-            if recent and (recent[-1] - min(recent)) / max(h, 1) > 0.4 and (w > h or (torso_angle or 0) > 60):
+            legs_seen = any(_pt(kp, j) is not None for j in (13, 14, 15, 16))
+            # sitting down also drops the hips fast, but the torso stays upright: a fall tilts the body
+            tilted = torso_angle > 45 if torso_angle is not None else (w > h and legs_seen)
+            if recent and (recent[-1] - min(recent)) / max(h, 1) > 0.4 and tilted:
                 return "falling"
-        if w > h * 1.2 or (torso_angle is not None and torso_angle > 65):
+        # wide box = lying only if the body is really in view (hips + a knee/ankle): people cut off by the
+        # frame edge or a desk also give wide boxes
+        legs = any(_pt(kp, j) is not None for j in (13, 14, 15, 16))
+        if (w > h * 1.2 and hip is not None and legs) or (torso_angle is not None and torso_angle > 65):
             return "lying"
         if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
             return "hands_up"

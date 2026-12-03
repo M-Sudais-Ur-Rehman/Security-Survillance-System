@@ -9,8 +9,11 @@ interactions and anomalies, recognises enrolled faces, records footage and raise
 * **Live map**: phone positions, GPS trails, geofences and alert locations
 * **Wearable IMU**: motion state chart and fall detection
 * **Specific person detection**: face recognition against enrolled photos
-* **Specific action detection**: running, sitting, lying, falling, hands up, punching
-* **Interactions and anomalies**: interaction, approach, fight, loitering, crowd, fall, geofence breach
+* **Specific action detection**: standing, walking, running, sitting, lying, falling, hands up, punching, kicking
+* **Interactions and anomalies**: talking, handshake, hug, pushing, fighting, approach, loitering, crowd, fall, geofence breach
+* **Self-improving recognition**: operators confirm or correct events, models retrain and are promoted only
+  when they beat the live model on a held-out test set, with versioning and one-click rollback
+  ([docs/ACTION_LEARNING.md](docs/ACTION_LEARNING.md))
 * **Recording and storage**: manual recordings and automatic event clips (5 s before, 10 s after), snapshots, searchable event history
 
 The full design is in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
@@ -19,9 +22,12 @@ The full design is in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 backend/          FastAPI server, ML pipeline, DB, recordings
   app/api/        REST endpoints (auth, devices, events, rules, geofences, recordings, persons)
   app/ws/         WebSockets: /ws/sensor (phones) and /ws/dashboard (command center)
-  app/ml/         pose_tracker, actions, face, interaction, anomaly, imu, geofence
+  app/ml/         pose_tracker (+ pose_onnx), actions (rules), face, interaction, anomaly, imu, geofence
+  app/ml/learning/ learned action/interaction models, dataset, registry, trainer
   app/services/   pipeline (per phone), events/alerts, recorder, dashboard hub
-  scripts/        download_models.py, make_certs.ps1, simulate_phone.py
+  scripts/        download_models.py, make_certs.ps1, simulate_phone.py,
+                  export_pose.py, import_videos.py, train_actions.py
+  tests/          pytest suite (python -m pytest tests)
 dashboard/        React + Vite + TypeScript command center
 sensor-client/    Web page the phones open (served by the backend at /sensor/)
 docs/             Architecture, API and message formats, DB schema, 7-day plan
@@ -32,7 +38,8 @@ docs/             Architecture, API and message formats, DB schema, 7-day plan
 * Windows 10/11 laptop with **Python 3.12** (not 3.13 or 3.14: some ML wheels lag behind) and **Node.js 20+**
 * [mkcert](https://github.com/FiloSottile/mkcert) for HTTPS: `winget install FiloSottile.mkcert`
 * Phones and laptop on the **same Wi-Fi** (or the laptop on a phone hotspot)
-* Optional: an NVIDIA GPU with CUDA PyTorch for faster detection
+* Optional GPU: AMD/Intel on Windows via DirectML, NVIDIA via CUDA, AMD on Linux via ROCm
+  (see [docs/ACTION_LEARNING.md](docs/ACTION_LEARNING.md#hardware-profiles))
 
 ## 1. Backend setup (PowerShell)
 
@@ -84,18 +91,27 @@ Open http://localhost:5173 and log in. The dev server proxies `/api` and `/ws` t
 
 For a single-port demo, run `npm run build`; the backend then serves the dashboard at `https://<laptop-ip>:8000/`.
 
-## 5. Connect a phone
+## 5. Connect cameras
 
-1. Dashboard → **Devices** → set the laptop address (for example `192.168.1.20:8000`) → **Register device**.
-2. Open the shown sensor link (`https://<laptop-ip>:8000/sensor/?token=…`) on the phone.
-3. Choose the back or front camera, tap **Start streaming**, and allow camera, location and motion access.
-4. Keep the screen on. The phone appears on **Live** and **Map**.
+**Phone:**
+1. Dashboard → **Devices** → name it, type *Phone* → **Add**. The link and the **QR** code already
+   use the laptop's LAN address, even when the dashboard is open on localhost.
+2. Scan the QR code with the phone, or open the link.
+3. Choose the camera, resolution and rotation, tap **Start streaming**, and allow camera, location and
+   motion access. The page keeps the screen awake, reconnects by itself and adapts quality to the Wi-Fi.
 
-No phone handy? Simulate one with a webcam or a video file:
+**USB webcam, RTSP/IP camera, HTTP stream or video file:**
+1. Dashboard → **Devices** → pick the type and enter the source (`0`, `rtsp://user:pass@ip/...`, `http://...`, `C:/clip.mp4`).
+2. Click **Test**, then **Add**. The server opens the camera and reconnects automatically if it drops.
+
+No camera handy? Simulate one or more phones with a webcam, a video file or a test pattern:
 
 ```powershell
 python backend\scripts\simulate_phone.py --token <device token> --source 0 --insecure
+python backend\scripts\camera_check.py --insecure      # live health of every camera
 ```
+
+See [docs/CAMERA.md](docs/CAMERA.md) for the streaming protocol, health metrics and tuning for CPU, AMD and NVIDIA.
 
 ## 6. Use it
 
@@ -105,6 +121,9 @@ python backend\scripts\simulate_phone.py --token <device token> --source 0 --ins
 * **Alerts & Events**: filter and search history, view snapshots, play the linked clip, acknowledge alerts.
 * **Recordings**: manual recordings (Record button on a live tile) and event clips.
 * **Users** (admin): add operators and viewers.
+* **Model training**: record labelled clips from a phone, see the training data per label, retrain, compare
+  model versions and roll back. In **Alerts & Events**, tick *needs review* and confirm or correct events;
+  every answer becomes training data.
 
 ## Configuration (`backend/.env`)
 
@@ -114,8 +133,16 @@ python backend\scripts\simulate_phone.py --token <device token> --source 0 --ins
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin123` | First admin account |
 | `DATABASE_URL` | `sqlite:///./data/surveillance.db` | Any SQLAlchemy URL (Postgres works) |
 | `ML_ENABLED` | `true` | Turn off to test the web stack without ML |
-| `POSE_MODEL` | `yolo11n-pose.pt` | `yolo11s-pose.pt` is more accurate but slower |
-| `PROCESS_FPS` | `5` | Frames analysed per second per phone |
+| `POSE_MODEL` | `yolo11n-pose.pt` | n/s/m/l/x size; `.pt`, OpenVINO folder, or `.onnx` (see `scripts/export_pose.py`) |
+| `INFERENCE_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, `dml` (DirectML: AMD/Intel GPU on Windows). Used by the pose and face models |
+| `POSE_DEVICE` | *(empty)* | Overrides `INFERENCE_DEVICE` for the pose model only: `auto`, `cuda`, `rocm`, `directml`, `cpu` |
+| `POSE_RUNTIME` | `auto` | `auto` (OpenVINO on CPU, ONNX + DirectML on AMD, PyTorch on CUDA), `torch`, `openvino`, `onnx`, `dml`, `onnx-native` (own ONNX decoder + ByteTrack) |
+| `POSE_CONF` | `0.25` | Person confidence; low-score boxes feed the tracker and keep people lying on the floor tracked (action events have their own gate, `ACTION_EVENT_MIN_CONF`) |
+| `POSE_IMGSZ` | `640` | Inference size; must match the export size for ONNX/OpenVINO |
+| `ACTION_DEVICE` | `auto` | Where the ST-GCN trains and runs: `auto`, `cuda`, `rocm`, `directml`, `cpu` |
+| `ACTION_AUTO_RETRAIN_AFTER` | `25` | Retrain after this many new human labels (0 = off) |
+| `ACTION_MIN_IMPROVEMENT` | `0.01` | Holdout macro-F1 gain a new model needs before it goes live |
+| `PROCESS_FPS` | `10` | Max frames analysed per second per camera |
 | `FACE_MATCH_THRESHOLD` | `0.363` | SFace cosine similarity; raise it to reduce false matches |
 
 ## Troubleshooting

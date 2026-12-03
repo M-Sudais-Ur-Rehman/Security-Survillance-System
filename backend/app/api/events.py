@@ -11,6 +11,7 @@ from ..models import AlertRule, Event, Geofence, User
 from ..schemas import AlertRuleIn, AlertRuleOut, AlertRulePatch, EventOut, GeofenceIn, GeofenceOut
 from ..services.events import get_event_service
 from ..services.hub import hub
+from ..services.wearable import bump_config
 
 router = APIRouter(prefix="/api", tags=["events"])
 
@@ -19,6 +20,7 @@ router = APIRouter(prefix="/api", tags=["events"])
 def search_events(device_id: int | None = None, category: str | None = None, type: str | None = None,
                   person_id: int | None = None, alert: bool | None = None, unacknowledged: bool = False,
                   since: datetime | None = None, until: datetime | None = None, limit: int = 200,
+                  reviewable: bool = False,
                   db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     q = select(Event)
     if device_id is not None:
@@ -33,6 +35,8 @@ def search_events(device_id: int | None = None, category: str | None = None, typ
         q = q.where(Event.alert.is_(alert))
     if unacknowledged:
         q = q.where(Event.acknowledged_at.is_(None))
+    if reviewable:  # has a keypoint window that no operator has confirmed / corrected yet
+        q = q.where(Event.data["window_file"].as_string().is_not(None), Event.data["feedback"].as_string().is_(None))
     if since:
         q = q.where(Event.ts >= since)
     if until:
@@ -111,6 +115,19 @@ def create_geofence(body: GeofenceIn, db: Session = Depends(get_db), _: User = D
     g = Geofence(**body.model_dump())
     db.add(g)
     db.commit()
+    bump_config()
+    return g
+
+
+@router.put("/geofences/{gid}", response_model=GeofenceOut)
+def update_geofence(gid: int, body: GeofenceIn, db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
+    g = db.get(Geofence, gid)
+    if not g:
+        raise HTTPException(404)
+    for k, v in body.model_dump().items():
+        setattr(g, k, v)
+    db.commit()
+    bump_config()
     return g
 
 
@@ -120,4 +137,5 @@ def delete_geofence(gid: int, db: Session = Depends(get_db), _: User = Depends(r
     if g:
         db.delete(g)
         db.commit()
+        bump_config()
     return {"ok": True}
