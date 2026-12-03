@@ -11,6 +11,8 @@ import { SEV_RANK, titleCase } from "./utils";
 export interface DetectionMsg {
   track_id: number; bbox: [number, number, number, number]; conf: number; action: string; action_conf?: number;
   person_id: number | null; person_name: string | null; keypoints?: [number, number, number][];
+  /** "face" = face-only track (body out of frame); global_id = cross-camera identity */
+  source?: "body" | "face"; global_id?: string | null; face_bbox?: [number, number, number, number]; face_quality?: number | null; face_score?: number;
 }
 export interface LabelingMsg { task: string; label: string; state: "countdown" | "recording" | "done"; remaining: number; count: number }
 export interface FrameMsg {
@@ -52,6 +54,7 @@ export interface CameraHealth {
   frames_in?: number; frames_processed?: number; dropped?: number; decode_errors?: number; reconnects?: number; last_error?: string | null;
   last_frame_age_s?: number | null; uptime_s?: number; width?: number; height?: number; brightness?: number; sharpness?: number; low_light?: boolean; enhanced?: boolean;
   name?: string; timings_ms?: Record<string, number>; t?: number;
+  tamper?: "covered" | "defocused" | "moved" | null;
 }
 /** fusion_link WS message (sensor thread): a wearable matched to a camera track. */
 export interface FusionLink { wearable_id: number; camera_id: number; track_id: number; person_id: number | null; score: number; method: string; linked: boolean }

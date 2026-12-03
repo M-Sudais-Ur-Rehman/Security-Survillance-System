@@ -1,8 +1,8 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { BrainCircuit, CheckCircle2, ChevronDown, ChevronRight, Cpu, Play, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
-import { DatasetStats, fmtTs, Health, ModelsInfo, post, Task, TrainingStatus } from "@/lib/api";
+import { DatasetStats, fmtTs, Health, ModelsInfo, post, Task, timeAgo, TrainingStatus } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi, useInterval } from "@/lib/hooks";
 import { cn, titleCase } from "@/lib/utils";
@@ -21,8 +21,28 @@ export default function TrainingPage() {
   const { data: status, reload: reloadStatus } = useApi<TrainingStatus>(vision ? `/api/actions/${task}/training` : null, [task]);
   useInterval(() => { reloadStatus(); if (status?.state === "running") reloadModels(); }, status?.state === "running" ? 3000 : 15000);
   const running = status?.state === "running";
+  // Announce the outcome when a run finishes while the page is open (promoted, or kept the old model and why)
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && status?.state === "idle") {
+      const r = status.last_result;
+      if (r) (r.ok ? (r.promoted ? toast.success : toast.info) : toast.error)(r.ok ? (r.promoted ? `Model v${r.version} is now live` : `Kept the current model: ${r.message ?? "the new one was not better"}`) : `Training failed: ${r.message ?? "unknown error"}`);
+      reloadModels();
+    }
+    wasRunning.current = status?.state === "running";
+  }, [status?.state]); // eslint-disable-line react-hooks/exhaustive-deps
   const [open, setOpen] = useState<number | null>(null);
-  const chart = Object.entries(dataset ?? {}).map(([label, s]) => ({ label: titleCase(label), recorded: s.recorded, confirmed: s.confirmed, corrected: s.corrected, imported: s.imported, pseudo: s.pseudo }));
+  // Classes with no samples come back as {}, and new sample sources may appear: default to 0 and
+  // put unknown sources in "other" so the chart and totals never show NaN.
+  const KNOWN = ["recorded", "confirmed", "corrected", "imported", "pseudo"] as const;
+  const chart = Object.entries(dataset ?? {}).map(([label, raw]) => {
+    const s = (raw ?? {}) as Record<string, number>;
+    const row: Record<string, number | string> = { label: titleCase(label) };
+    for (const k of KNOWN) row[k] = s[k] ?? 0;
+    row.other = Object.entries(s).filter(([k]) => !(KNOWN as readonly string[]).includes(k) && k !== "total" && k !== "holdout").reduce((n, [, v]) => n + (v || 0), 0);
+    return row;
+  });
+  const totalSamples = Object.values(dataset ?? {}).reduce((n, s) => n + ((s as { total?: number })?.total ?? 0), 0);
   const active = models?.versions.find((v) => v.version === models.active);
 
   async function retrain() {
@@ -53,10 +73,15 @@ export default function TrainingPage() {
           <div className="text-xs uppercase tracking-wider text-slate-400">Training</div>
           <div className={cn("mt-2 text-xl font-semibold", running ? "text-brand" : "text-white")}>{status ? titleCase(status.state) : "—"}</div>
           <div className="truncate text-xs text-slate-500">{status?.step ?? (status?.new_labels != null ? `${status.new_labels} new labels · auto after ${status.auto_retrain_after ?? "—"}` : "")}</div>
+          {!running && status?.last_result && (
+            <div title={status.last_result.message} className={cn("mt-1 truncate text-xs", !status.last_result.ok ? "text-red-300" : status.last_result.promoted ? "text-emerald-300" : "text-amber-200")}>
+              Last run{status.last_result.finished_at ? ` ${timeAgo(status.last_result.finished_at)}` : ""}: {status.last_result.ok ? (status.last_result.promoted ? `v${status.last_result.version} promoted` : `v${status.last_result.version ?? "?"} not promoted, current model kept`) : "failed"}
+            </div>
+          )}
         </Card>
         <Card className="p-4">
           <div className="text-xs uppercase tracking-wider text-slate-400">Samples</div>
-          <div className="mt-2 font-mono text-xl font-semibold text-white">{Object.values(dataset ?? {}).reduce((n, s) => n + s.total, 0)}</div>
+          <div className="mt-2 font-mono text-xl font-semibold text-white">{totalSamples}</div>
           <div className="text-xs text-slate-500">{Object.keys(dataset ?? {}).length} classes</div>
         </Card>
         <Card className="p-4">
@@ -84,6 +109,7 @@ export default function TrainingPage() {
                   <YAxis type="category" dataKey="label" tick={{ fill: "#94a3b8", fontSize: 11 }} stroke="#1e293b" width={90} />
                   <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "rgba(255,255,255,.03)" }} />
                   <Bar dataKey="imported" stackId="a" fill="#475569" name="Public dataset" />
+                  <Bar dataKey="other" stackId="a" fill="#334155" name="Other" />
                   <Bar dataKey="recorded" stackId="a" fill="#22d3ee" name="Recorded" />
                   <Bar dataKey="confirmed" stackId="a" fill="#34d399" name="Confirmed" />
                   <Bar dataKey="corrected" stackId="a" fill="#a78bfa" name="Corrected" />
@@ -113,7 +139,8 @@ export default function TrainingPage() {
                   {open === v.version && (
                     <tr><td colSpan={6} className="bg-bg-soft/60">
                       <div className="mb-1 text-[11px] uppercase tracking-wider text-slate-500">Per-class F1 on the holdout set</div>
-                      <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                      {/* one column: the versions table is already wide on laptops */}
+                      <div className="grid max-w-md gap-y-1">
                         {Object.entries(v.holdout?.per_class ?? {}).sort((a, b) => (b[1] as number) - (a[1] as number)).map(([k, f1]) => {
                           const val = typeof f1 === "number" ? f1 : (f1 as { f1?: number })?.f1 ?? 0;
                           return (

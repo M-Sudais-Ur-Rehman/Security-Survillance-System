@@ -34,7 +34,8 @@ function Feedback({ ev, onDone }: { ev: EventRow; onDone: (e: EventRow) => void 
       toast.success(correct ? "Confirmed. Thanks, this improves the model." : `Corrected to "${titleCase(label)}"`, { description: "Saved as a training sample." });
       onDone(out && "id" in out ? out : { ...ev, data: { ...ev.data, feedback: { correct, label: correct ? null : label } } }); setWrong(false);
     } catch (e) {
-      toast.error([404, 405].includes((e as ApiError).status) ? "Feedback endpoint not available on this server yet" : (e as Error).message);
+      const st = (e as ApiError).status;
+      toast.error(st === 410 ? "This detection's pose data has expired, so it can't become a training sample" : [404, 405].includes(st) ? "Feedback endpoint not available on this server yet" : (e as Error).message);
     } finally { setBusy(false); }
   }
   return (

@@ -1,6 +1,6 @@
 import { FormEvent, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { Camera, CheckCircle2, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, RotateCcw, ScanSearch, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam, XCircle } from "lucide-react";
+import { Camera, CheckCircle2, EyeOff, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, RotateCcw, ScanSearch, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, del, Device, patch, post, timeAgo } from "@/lib/api";
 import { isAdmin, useAuth } from "@/lib/auth";
@@ -8,12 +8,19 @@ import { useServerInfo, useTick } from "@/lib/hooks";
 import { useLive, useLiveStore } from "@/lib/live";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
+import PrivacyEditor from "@/components/PrivacyEditor";
 import { Badge, Button, Card, EmptyState, Field, Input, Modal, PageHeader, Select, StatusDot, Switch } from "@/components/ui";
 
 type Dev = Device & { kind?: string; source?: string | null; role?: string; enabled?: boolean; state?: string };
 interface SourceTest { ok: boolean; width?: number; height?: number; fps?: number; error?: string; preview?: string }
 const NOT_YET = "This needs the camera-reliability update on the server";
 const missing = (e: unknown) => [404, 405].includes((e as ApiError).status);
+const TEST_HINT: Record<string, string> = {
+  rtsp: "Check the IP address, port, user name and password, and that the server is on the same network. Tip: the same URL should play in VLC (Media > Open Network Stream).",
+  http: "Open the URL in a browser on the server PC: it should show the video or a JPEG.",
+  usb: "Check the camera is plugged into the server PC and not in use by another app. Use Detect to list cameras.",
+  file: "The path is on the server PC, not this browser. Check it exists and is a video OpenCV can read (mp4, avi, mkv).",
+};
 const KINDS = [
   { value: "phone", label: "Phone (browser)", icon: Smartphone, help: "Camera + GPS + motion sensors from a phone. Pair by scanning the QR code." },
   { value: "rtsp", label: "IP camera (RTSP)", icon: Video, help: "rtsp://user:pass@192.168.1.50:554/stream1" },
@@ -99,6 +106,7 @@ export default function DevicesPage() {
   const [form, setForm] = useState({ name: "", kind: "phone", source: "" });
   const [busy, setBusy] = useState(false);
   const [stream, setStream] = useState<Dev | null>(null);
+  const [privacy, setPrivacy] = useState<Dev | null>(null);
   const [test, setTest] = useState<SourceTest | null>(null);
   const [testing, setTesting] = useState(false);
   const [usb, setUsb] = useState<{ index: number; source: string; width: number; height: number }[] | null>(null);
@@ -200,6 +208,8 @@ export default function DevicesPage() {
                   {on && <a href={`/live?device=${d.id}`}><Button size="sm" variant="ghost"><ExternalLink size={14} /> Live</Button></a>}
                   {on && (d.kind ?? "phone") === "phone" && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Stream quality for ${d.name}`} title="Stream quality" onClick={() => setStream(d)}><SlidersHorizontal size={14} /></Button>}
                   {(on || (d.kind ?? "phone") !== "phone") && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Restart ${d.name}`} title="Restart camera" onClick={() => restart(d)}><RotateCcw size={14} /></Button>}
+                  {isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Privacy zones for ${d.name}`} title="Privacy zones and face blur" onClick={() => setPrivacy(d)}
+                    className={cn((d.privacy_masks?.length || (d.blur_faces && d.blur_faces !== "off")) && "text-brand")}><EyeOff size={14} /></Button>}
                   {(d.kind ?? "phone") !== "phone" && isAdmin(user) && <Switch checked={d.enabled !== false} onChange={(v) => setEnabled(d, v)} />}
                   {isAdmin(user) && (
                     <Select className="ml-auto h-8 w-32 text-xs" value={d.role ?? ""} onChange={(e) => setRole(d, e.target.value)} title="Sensor role">
@@ -240,6 +250,7 @@ export default function DevicesPage() {
               <div className={cn("rounded-lg border p-3 text-sm", test.ok ? "border-emerald-500/30 bg-emerald-500/5" : "border-red-500/30 bg-red-500/5")}>
                 <div className="flex items-center gap-2">{test.ok ? <CheckCircle2 size={16} className="text-emerald-400" /> : <XCircle size={16} className="text-red-400" />}
                   <span className={test.ok ? "text-emerald-200" : "text-red-200"}>{test.ok ? `Connected · ${test.width}×${test.height}${test.fps ? ` @ ${Math.round(test.fps)} fps` : ""}` : test.error ?? "Could not open the source"}</span></div>
+                {!test.ok && <p className="mt-1.5 text-xs text-slate-400">{TEST_HINT[form.kind] ?? ""}</p>}
                 {test.preview && <img src={test.preview} alt="Test frame from the camera" className="mt-2 w-full rounded border border-line" />}
               </div>
             )}
@@ -249,6 +260,7 @@ export default function DevicesPage() {
       </Modal>
       <PairModal d={pair} onClose={() => setPair(null)} />
       <StreamModal d={stream} onClose={() => setStream(null)} />
+      <PrivacyEditor device={privacy} onClose={() => setPrivacy(null)} onSaved={() => store.refreshDevices()} />
     </div>
   );
 }

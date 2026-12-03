@@ -87,6 +87,7 @@ export default function HealthPage() {
                 ))}
               </div>
               <div className="px-4 pt-2"><div className="text-[10px] uppercase tracking-wider text-slate-500">Latency, last 2 min</div><Spark id={d.id} /></div>
+              {h?.tamper && <div className="border-t border-red-500/30 bg-red-500/10 px-4 py-2 text-xs font-medium text-red-200">Possible tampering: camera {h.tamper}</div>}
               {(h?.problems?.length || h?.last_error) ? (
                 <div className="border-t border-line px-4 py-2 text-xs text-amber-200">{[...(h.problems ?? []), h.last_error].filter(Boolean).join(" · ")}</div>
               ) : null}

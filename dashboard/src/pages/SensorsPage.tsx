@@ -1,12 +1,12 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Activity, BatteryMedium, Compass, Footprints, Gauge, Smartphone, Tag, Timer } from "lucide-react";
-import { ApiError, parseTs, post, TrackPoint } from "@/lib/api";
+import { Activity, BatteryMedium, Compass, Footprints, Gauge, Route as RouteIcon, Ruler, Smartphone, Tag, Timer, UserRound } from "lucide-react";
+import { api, ApiError, parseTs, patch, Person, post, TrackPoint } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
-import { useApi } from "@/lib/hooks";
-import { ImuPoint, useLive } from "@/lib/live";
+import { useApi, useInterval } from "@/lib/hooks";
+import { ImuPoint, useLive, useLiveStore } from "@/lib/live";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
 import { Button, Card, CardHeader, EmptyState, Field, PageHeader, Select, StatusDot } from "@/components/ui";
 import ImuChart, { AxisChart } from "@/components/ImuChart";
@@ -65,6 +65,60 @@ function Metric({ icon, label, value, sub }: { icon: React.ReactNode; label: str
   );
 }
 
+/** Live wearable state from the sensor-fusion server (GET /api/sensors/{id}/state). */
+interface WearState { person_id: number | null; person_name: string | null; route_id: number | null; odometer_m?: number; gps?: { route_offset_m?: number | null; zones?: string[] } | null }
+interface RouteRow { id: number; name: string; corridor_m: number }
+
+function fmtDist(m?: number | null) { return m == null ? "—" : m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`; }
+
+/** Who wears this phone and which patrol route it should follow; distance walked and route deviation. */
+function WearerStrip({ id }: { id: number }) {
+  const { user } = useAuth();
+  const store = useLiveStore();
+  const online = useLive((s) => s.online.has(id));
+  const [st, setSt] = useState<WearState | null>(null);
+  const [unsupported, setUnsupported] = useState(false);
+  const { data: persons = [] } = useApi<Person[]>("/api/persons");
+  const { data: routes = [] } = useApi<RouteRow[]>("/api/routes");
+  const load = () => {
+    if (unsupported || !online) return;
+    api<WearState>(`/api/sensors/${id}/state`).then(setSt).catch((e) => { if ([404, 405].includes((e as ApiError).status)) setUnsupported(true); });
+  };
+  useEffect(() => { setSt(null); setUnsupported(false); }, [id]);
+  useEffect(load, [id, online]); // eslint-disable-line react-hooks/exhaustive-deps
+  useInterval(load, online && !unsupported ? 5000 : null);
+  if (unsupported) return null;
+  async function assign(body: { person_id?: number | null; route_id?: number | null }) {
+    try { await patch(`/api/sensors/devices/${id}`, body); toast.success("Assignment saved"); load(); store.refreshDevices(); }
+    catch (e) { toast.error((e as Error).message); }
+  }
+  const off = st?.gps?.route_offset_m;
+  const route = routes.find((r) => r.id === st?.route_id);
+  const offRoute = off != null && route && off > route.corridor_m;
+  const canEdit = canOperate(user);
+  return (
+    <Card className="flex flex-wrap items-end gap-4 p-4">
+      <Field label={<span className="flex items-center gap-1"><UserRound size={12} /> Worn by</span>} className="min-w-44 flex-1">
+        <Select value={st?.person_id ?? ""} disabled={!canEdit || !st} onChange={(e) => assign({ person_id: e.target.value ? +e.target.value : null })}>
+          <option value="">Nobody assigned</option>{persons.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select>
+      </Field>
+      <Field label={<span className="flex items-center gap-1"><RouteIcon size={12} /> Patrol route</span>} className="min-w-44 flex-1">
+        <Select value={st?.route_id ?? ""} disabled={!canEdit || !st} onChange={(e) => assign({ route_id: e.target.value ? +e.target.value : null })}>
+          <option value="">No route</option>{routes.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+        </Select>
+      </Field>
+      <Metric icon={<Ruler size={12} />} label="Distance this session" value={fmtDist(st?.odometer_m)} />
+      <div className={cn("rounded-lg border px-3 py-2", offRoute ? "border-red-500/40 bg-red-500/10" : "border-line")}>
+        <div className="text-[10px] uppercase tracking-wider text-slate-500">Off route</div>
+        <div className={cn("font-mono text-lg", offRoute ? "text-red-300" : "text-white")}>{route ? fmtDist(off) : "—"}</div>
+        <div className="text-[11px] text-slate-500">{route ? (offRoute ? `outside the ${route.corridor_m} m corridor` : `within ${route.corridor_m} m`) : online ? "assign a route" : "offline"}</div>
+      </div>
+      {!!st?.gps?.zones?.length && <div className="text-xs text-slate-400">In zone: <span className="text-slate-200">{st.gps.zones.join(", ")}</span></div>}
+    </Card>
+  );
+}
+
 function DevicePanel({ id }: { id: number }) {
   const data = (useLive((s) => s.imu[id]) || []) as Ext[];
   const online = useLive((s) => s.online.has(id));
@@ -84,6 +138,7 @@ function DevicePanel({ id }: { id: number }) {
 
   return (
     <div className="space-y-5">
+      <WearerStrip id={id} />
       <div className="grid gap-5 xl:grid-cols-3">
         <Card className={cn("relative overflow-hidden p-5", DANGER.has(activity) && "border-red-500/50 shadow-danger")}>
           <div className="text-xs uppercase tracking-wider text-slate-400">Current activity</div>

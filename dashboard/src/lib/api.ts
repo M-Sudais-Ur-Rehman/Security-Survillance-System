@@ -6,6 +6,7 @@ export interface User { id: number; username: string; role: Role; is_active: boo
 export interface Device {
   id: number; name: string; token: string; last_seen: string | null;
   last_lat: number | null; last_lon: number | null; online: boolean;
+  privacy_masks?: [number, number][][] | null; blur_faces?: "off" | "unknown" | "all" | null;
 }
 export interface EventFeedback { correct: boolean; label: string | null; by?: string | number; at?: string; sample_id?: number }
 export interface EventRow {
@@ -29,13 +30,14 @@ export interface Stats {
 // ---- action-learning API (action-learning thread) ----
 export type Task = "action" | "interaction";
 export type LabelSet = Record<Task, string[]>;
-export type DatasetStats = Record<string, { recorded: number; confirmed: number; corrected: number; imported: number; pseudo: number; holdout: number; total: number }>;
+export type DatasetStats = Record<string, Partial<Record<"recorded" | "confirmed" | "corrected" | "imported" | "pseudo" | "holdout" | "total", number>> & Record<string, number>>;
 export interface ModelVersion {
   version: number; arch: string; created_at: string; promoted: boolean; decision?: string; n_train?: number;
   holdout?: { macro_f1?: number; accuracy?: number; per_class?: Record<string, number>; confusions?: unknown };
 }
 export interface ModelsInfo { active: number; versions: ModelVersion[]; history?: unknown[] }
-export interface TrainingStatus { state: "idle" | "running"; step?: string; last_result?: Record<string, unknown> | null; new_labels?: number; auto_retrain_after?: number }
+export interface TrainingResult { ok: boolean; message?: string; version?: number; arch?: string; promoted?: boolean; seconds?: number; finished_at?: string }
+export interface TrainingStatus { state: "idle" | "running"; step?: string; last_result?: TrainingResult | null; new_labels?: number; auto_retrain_after?: number }
 
 export const getToken = () => localStorage.getItem("token");
 

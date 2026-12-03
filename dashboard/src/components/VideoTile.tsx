@@ -28,6 +28,7 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
   ctx.drawImage(img, 0, 0, f.width, f.height);
   const scale = Math.max(1, f.width / 640);
   ctx.font = `600 ${Math.round(12 * scale)}px Inter, system-ui, sans-serif`;
+  const placed: [number, number, number, number][] = []; // label rects already drawn (avoid overlaps)
   for (const d of f.detections) {
     const x1 = d.bbox[0] * f.width, y1 = d.bbox[1] * f.height, x2 = d.bbox[2] * f.width, y2 = d.bbox[3] * f.height;
     const act = (d.action || "").toLowerCase();
@@ -43,13 +44,23 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
       for (const p of d.keypoints) if (p[2] >= 0.4) { ctx.beginPath(); ctx.arc(p[0] * f.width, p[1] * f.height, 2.2 * scale, 0, Math.PI * 2); ctx.fill(); }
     }
     if (opts.boxes) {
-      ctx.strokeStyle = color; ctx.globalAlpha = 0.25; ctx.lineWidth = 1 * scale; ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
-      ctx.globalAlpha = 1; ctx.lineWidth = 2.5 * scale; drawBracket(ctx, x1, y1, x2, y2);
+      const faceOnly = d.source === "face"; // body out of frame: dashed box around the face track
+      ctx.strokeStyle = color; ctx.globalAlpha = faceOnly ? 0.9 : 0.25; ctx.lineWidth = (faceOnly ? 1.5 : 1) * scale;
+      ctx.setLineDash(faceOnly ? [6 * scale, 4 * scale] : []); ctx.strokeRect(x1, y1, x2 - x1, y2 - y1); ctx.setLineDash([]);
+      ctx.globalAlpha = 1; ctx.lineWidth = 2.5 * scale; if (!faceOnly) drawBracket(ctx, x1, y1, x2, y2);
+      if (d.face_bbox && !faceOnly) {
+        const [fa, fb, fc, fd] = d.face_bbox;
+        ctx.strokeStyle = d.person_id ? "#fbbf24" : "#a78bfa"; ctx.lineWidth = 1.2 * scale;
+        ctx.strokeRect(fa * f.width, fb * f.height, (fc - fa) * f.width, (fd - fb) * f.height);
+      }
       const ext = d as typeof d & { wearer_name?: string };
       const conf = d.action_conf != null ? ` ${Math.round(d.action_conf * 100)}%` : "";
-      const label = `#${d.track_id}  ${titleCase(d.action || "person")}${conf}${d.person_name ? "  ·  " + d.person_name : ""}${ext.wearer_name ? "  ⌚ " + ext.wearer_name : ""}`;
+      const label = `#${d.track_id}${d.global_id ? " " + d.global_id : ""}  ${titleCase(faceOnly ? "face" : d.action || "person")}${conf}${d.person_name ? "  ·  " + d.person_name : ""}${ext.wearer_name ? "  ⌚ " + ext.wearer_name : ""}`;
       const h = 18 * scale, w = ctx.measureText(label).width + 10 * scale;
-      const ly = y1 - h - 2 < 0 ? y1 + 2 : y1 - h - 2;
+      let ly = y1 - h - 2 < 0 ? y1 + 2 : y1 - h - 2;
+      // people standing close together: stack labels instead of drawing them over each other
+      for (let i = 0; i < 6 && placed.some(([px, py, pw, ph]) => x1 < px + pw && x1 + w > px && ly < py + ph && ly + h > py); i++) ly += h + 2;
+      placed.push([x1, ly, w, h]);
       ctx.fillStyle = color; ctx.globalAlpha = 0.9; ctx.fillRect(x1, ly, w, h); ctx.globalAlpha = 1;
       ctx.fillStyle = "#020617"; ctx.fillText(label, x1 + 5 * scale, ly + h - 5 * scale);
     }
@@ -149,6 +160,7 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
             <span className="flex items-center gap-1"><Users size={12} /> {stats?.people ?? 0}</span>
             {!compact && <span>{stats?.fps ?? 0} fps</span>}
             {!compact && <span>{stats?.latency ?? "-"} ms</span>}
+            {health?.tamper && <Badge tone="red">Tamper: {health.tamper}</Badge>}
             {hstate && hstate !== "ok" && <Badge tone={hstate === "degraded" ? "amber" : "red"}>{hstate}</Badge>}
             {health?.low_light && <Badge tone="amber">low light</Badge>}
           </div>
