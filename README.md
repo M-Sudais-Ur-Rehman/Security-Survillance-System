@@ -134,13 +134,15 @@ See [docs/CAMERA.md](docs/CAMERA.md) for the streaming protocol, health metrics 
 | `DATABASE_URL` | `sqlite:///./data/surveillance.db` | Any SQLAlchemy URL (Postgres works) |
 | `ML_ENABLED` | `true` | Turn off to test the web stack without ML |
 | `POSE_MODEL` | `yolo11n-pose.pt` | n/s/m/l/x size; `.pt`, OpenVINO folder, or `.onnx` (see `scripts/export_pose.py`) |
-| `POSE_DEVICE` | `auto` | `auto`, `cuda`, `rocm`, `directml` (ONNX models), `cpu` |
-| `POSE_CONF` | `0.4` | Person confidence; `0.3` with m/l/x models keeps people lying on the floor |
+| `INFERENCE_DEVICE` | `auto` | `auto`, `cpu`, `cuda`, `dml` (DirectML: AMD/Intel GPU on Windows). Used by the pose and face models |
+| `POSE_DEVICE` | *(empty)* | Overrides `INFERENCE_DEVICE` for the pose model only: `auto`, `cuda`, `rocm`, `directml`, `cpu` |
+| `POSE_RUNTIME` | `auto` | `auto` (OpenVINO on CPU, ONNX + DirectML on AMD, PyTorch on CUDA), `torch`, `openvino`, `onnx`, `dml`, `onnx-native` (own ONNX decoder + ByteTrack) |
+| `POSE_CONF` | `0.25` | Person confidence; low-score boxes feed the tracker and keep people lying on the floor tracked (action events have their own gate, `ACTION_EVENT_MIN_CONF`) |
 | `POSE_IMGSZ` | `640` | Inference size; must match the export size for ONNX/OpenVINO |
 | `ACTION_DEVICE` | `auto` | Where the ST-GCN trains and runs: `auto`, `cuda`, `rocm`, `directml`, `cpu` |
 | `ACTION_AUTO_RETRAIN_AFTER` | `25` | Retrain after this many new human labels (0 = off) |
 | `ACTION_MIN_IMPROVEMENT` | `0.01` | Holdout macro-F1 gain a new model needs before it goes live |
-| `PROCESS_FPS` | `5` | Frames analysed per second per phone |
+| `PROCESS_FPS` | `10` | Max frames analysed per second per camera |
 | `FACE_MATCH_THRESHOLD` | `0.363` | SFace cosine similarity; raise it to reduce false matches |
 
 ## Troubleshooting

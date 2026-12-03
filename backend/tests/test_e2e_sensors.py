@@ -136,12 +136,14 @@ def test_background_tab_and_signal_loss(client, monkeypatch):
         s = ImuSynth(seed=4)
         s.t = time.time() - 5
         send_imu(phone, s.generate("standing", 4))
+        # visibility first: with IMU_LOSS_S=1 a slow dashboard read must not let the loss fire before it
+        phone.send_json({"type": "visibility", "state": "hidden"})
         phone.send_json({"type": "sensor_error", "sensor": "gps", "error": "permission denied"})
+        receive_until(dash, lambda m: m["type"] == "wearable_status" and m.get("visibility") == "hidden")
         err = receive_until(dash, lambda m: m["type"] == "wearable_status" and "errors" in m)
         assert err["errors"] == {"gps": "permission denied"}
-        phone.send_json({"type": "visibility", "state": "hidden"})
-        receive_until(dash, lambda m: m["type"] == "wearable_status" and m.get("visibility") == "hidden")
-        lost = receive_until(dash, lambda m: m["type"] in ("alert", "event")
+        # (filter by device: wearables from earlier tests stay in their reconnect grace period and may also time out)
+        lost = receive_until(dash, lambda m: m["type"] in ("alert", "event") and m["event"]["device_id"] == dev["id"]
                              and m["event"]["event_type"] == "wearable_signal_lost", limit=50)
         assert lost["event"]["data"]["reason"] == "app in background or screen locked"
         send_imu(phone, s.generate("standing", 1))

@@ -97,7 +97,7 @@ sequenceDiagram
   Ph->>WS: {"type":"gps",...} (on change)
   WS->>PL: geofence check
   PL->>HB: {"type":"gps",...}
-  loop at PROCESS_FPS (default 5)
+  loop at PROCESS_FPS (default 10)
     PL->>PL: pose+track → actions → face → interactions → anomalies
     PL->>HB: {"type":"frame", jpeg, detections}
     PL->>EV: DetectedEvent[]
