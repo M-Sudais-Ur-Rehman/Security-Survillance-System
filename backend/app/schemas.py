@@ -40,16 +40,48 @@ class PasswordChange(BaseModel):
 
 class DeviceCreate(BaseModel):
     name: str
+    kind: str = "phone"          # phone | usb | rtsp | http | file
+    source: str | None = None    # USB index, rtsp:// or http:// URL, or video file path (not for phones)
+    enabled: bool = True
+
+
+class DeviceUpdate(BaseModel):
+    name: str | None = None
+    source: str | None = None
+    enabled: bool | None = None
+
+
+class SourceTest(BaseModel):
+    source: str
+    kind: str | None = None
+
+
+class PrivacyIn(BaseModel):
+    masks: list[list[list[float]]] = []   # polygons of normalised [x, y] points
+    blur_faces: str = "off"               # off | unknown | all
+
+
+class StreamConfigIn(BaseModel):
+    auto: bool = False
+    fps: float | None = None
+    width: int | None = None
+    quality: float | None = None
 
 
 class DeviceOut(ORM):
     id: int
     name: str
     token: str
+    kind: str | None = "phone"
+    source: str | None = None    # credentials redacted
+    enabled: bool | None = True
     last_seen: datetime | None
     last_lat: float | None
     last_lon: float | None
     online: bool = False
+    state: str = "offline"       # ok | degraded | stalled | offline (camera health)
+    privacy_masks: list | None = None
+    blur_faces: str | None = "off"
 
 
 class PersonOut(ORM):

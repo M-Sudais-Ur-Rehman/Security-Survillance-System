@@ -25,13 +25,22 @@ except ImportError:
 
 
 class _Writer:
-    """Opened lazily on the first frame so the video size matches the camera."""
+    """Opened lazily on the first frame so the video size matches the camera.
+
+    Cameras deliver a variable frame rate (phones adapt, networks jitter) but MP4 here is
+    constant-rate, so frames are placed on a fixed timeline by their arrival time: missing slots
+    repeat the previous frame, extra frames inside one slot are skipped. Clips therefore play
+    back in real time instead of fast/slow motion."""
+    MAX_GAP_FILL = 3.0  # seconds; longer gaps (camera offline) are not filled
+
     def __init__(self, path: Path, fps: float) -> None:
         self.path = path
         self.fps = fps
         self.size: tuple[int, int] | None = None
         self.gen = self.cv = None
         self.frames = 0
+        self.t0: float | None = None
+        self.last_img: np.ndarray | None = None
 
     def _open(self, size: tuple[int, int]) -> None:
         self.size = size
@@ -45,14 +54,30 @@ class _Writer:
             self.gen = None
             self.cv = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
 
-    def write(self, jpeg: bytes) -> None:
+    def write(self, jpeg: bytes, t: float | None = None) -> None:
+        t = time.time() if t is None else t
+        if self.t0 is not None:
+            slot = int((t - self.t0) * self.fps)
+            if slot < self.frames:  # frame arrived within an already-written slot
+                return
+            missing = slot - self.frames
+            if self.last_img is not None and 0 < missing <= self.MAX_GAP_FILL * self.fps:
+                for _ in range(missing):
+                    self._emit(self.last_img)
+            elif missing > self.MAX_GAP_FILL * self.fps:
+                self.t0 = t - self.frames / self.fps  # re-anchor after a long gap
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             return
         if self.size is None:
             self._open((img.shape[1], img.shape[0]))
+            self.t0 = t
         if (img.shape[1], img.shape[0]) != self.size:
             img = cv2.resize(img, self.size)
+        self._emit(img)
+        self.last_img = img
+
+    def _emit(self, img: np.ndarray) -> None:
         if self.gen:
             self.gen.send(np.ascontiguousarray(img[:, :, ::-1]))  # BGR -> RGB
         else:
@@ -67,7 +92,8 @@ class _Writer:
 
 
 class DeviceRecorder:
-    def __init__(self, device_id: int, fps: float = 8.0) -> None:
+    def __init__(self, device_id: int, fps: float | None = None) -> None:
+        fps = fps or settings.record_fps
         self.device_id = device_id
         self.fps = fps
         self.ring: deque[tuple[float, bytes]] = deque()
@@ -79,20 +105,20 @@ class DeviceRecorder:
 
     def submit(self, jpeg: bytes) -> None:
         """Called from the event loop for every incoming frame; encoding happens on a worker thread in order."""
-        self.executor.submit(self.push, jpeg)
+        self.executor.submit(self.push, jpeg, time.time())
 
     @property
     def active(self) -> bool:
         return self.recording_id is not None
 
-    def push(self, jpeg: bytes) -> None:
-        now = time.time()
+    def push(self, jpeg: bytes, now: float | None = None) -> None:
+        now = now or time.time()
         with self.lock:
             self.ring.append((now, jpeg))
             while self.ring and now - self.ring[0][0] > settings.clip_pre_seconds:
                 self.ring.popleft()
             if self.writer:
-                self.writer.write(jpeg)
+                self.writer.write(jpeg, now)
                 if self.stop_at and now >= self.stop_at:
                     self._finish()
 
@@ -121,8 +147,8 @@ class DeviceRecorder:
     def _begin(self, path: Path) -> None:
         with self.lock:
             self.writer = _Writer(path, self.fps)
-            for _, jpeg in self.ring:  # pre-event buffer
-                self.writer.write(jpeg)
+            for t, jpeg in self.ring:  # pre-event buffer
+                self.writer.write(jpeg, t)
 
     def stop(self) -> None:
         self.executor.submit(self._stop_locked)

@@ -10,5 +10,10 @@ bcrypt>=4.2
 # Vision / ML  (install with Python 3.12 on Windows)
 numpy>=1.26,<2.3
 opencv-python>=4.10
-ultralytics>=8.3        # YOLO11 pose + ByteTrack tracking
+ultralytics>=8.3.100    # YOLO11 pose + BoT-SORT / ByteTrack tracking
+openvino>=2024.4        # 2-3x faster YOLO on CPU (auto-exported on first start; POSE_RUNTIME=torch to disable)
+lap>=0.5.12             # linear assignment for the trackers (tracking stalls without it)
+onnxruntime>=1.18       # ArcFace/SCRFD face models. AMD/Intel GPU on Windows: pip install onnxruntime-directml instead
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser
+qrcode>=7.4             # QR code for pairing phones
+websockets>=12          # scripts/simulate_phone.py

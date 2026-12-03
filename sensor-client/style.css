@@ -1,4 +1,5 @@
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; }
 header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; background: #111827; }
 h1 { font-size: 18px; margin: 0; }
@@ -13,3 +14,14 @@ video { width: 100%; border-radius: 10px; background: black; }
 .pill { padding: 4px 10px; border-radius: 999px; font-size: 12px; }
 .pill.on { background: #16a34a; } .pill.off { background: #64748b; } .pill.err { background: #dc2626; }
 .hint { font-size: 12px; color: #94a3b8; }
+button.secondary { background: #334155; }
+button:disabled { opacity: .5; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.banner { margin: 8px 16px 0; padding: 10px 12px; border-radius: 10px; background: #7c2d12; color: #fed7aa; font-size: 14px; }
+.banner.info { background: #1e3a8a; color: #dbeafe; }
+.video-wrap { position: relative; }
+.overlay { position: absolute; left: 8px; top: 8px; font-size: 12px; background: rgba(0,0,0,.55); padding: 4px 8px; border-radius: 6px; }
+.overlay:empty { display: none; }
+.controls { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.controls button { padding: 12px 6px; font-size: 14px; }
+.pill.warn { background: #d97706; }

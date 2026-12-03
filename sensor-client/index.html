@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
   <title>Sensor Node</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -12,36 +15,75 @@
     <span id="status" class="pill off">offline</span>
   </header>
 
+  <div id="banner" class="banner" hidden></div>
+
   <section id="setup">
     <label>Device token
-      <input id="token" placeholder="paste token from dashboard" autocomplete="off" />
-    </label>
-    <label>Camera
-      <select id="facing">
-        <option value="environment">Back camera</option>
-        <option value="user">Front camera</option>
-      </select>
+      <input id="token" placeholder="scan the QR code on the dashboard" autocomplete="off" />
     </label>
     <label class="row"><input type="checkbox" id="useCam" checked /> Camera</label>
+    <div id="camOptions" class="grid2">
+      <label>Camera
+        <select id="cameraSelect">
+          <option value="environment">Back camera</option>
+          <option value="user">Front camera</option>
+        </select>
+      </label>
+      <label>Capture resolution
+        <select id="resolution">
+          <option value="640x480">480p</option>
+          <option value="1280x720" selected>720p</option>
+          <option value="1920x1080">1080p</option>
+        </select>
+      </label>
+      <label>Rotate image
+        <select id="rotation">
+          <option value="0">None</option>
+          <option value="90">90°</option>
+          <option value="180">180°</option>
+          <option value="270">270°</option>
+        </select>
+      </label>
+      <label>Max frame rate
+        <select id="maxFps">
+          <option value="5">5 fps</option>
+          <option value="10">10 fps</option>
+          <option value="15" selected>15 fps (auto)</option>
+        </select>
+      </label>
+    </div>
+    <label class="row"><input type="checkbox" id="autoTorch" checked /> Turn the flashlight on automatically when it is dark</label>
     <label class="row"><input type="checkbox" id="useGps" checked /> GPS</label>
     <label class="row"><input type="checkbox" id="useImu" checked /> Gyroscope / accelerometer</label>
+    <label class="row"><input type="checkbox" id="autoStart" /> Start automatically when this page opens</label>
     <button id="start">Start streaming</button>
-    <p class="hint">Keep this page open and the screen on. Sensors need HTTPS; iOS will ask for motion permission.</p>
+    <p class="hint">Keep this page open and in front. The screen is kept awake while streaming.
+      Sensors need HTTPS: if the page shows a certificate warning, accept it once.</p>
   </section>
 
   <section id="live" hidden>
-    <video id="video" playsinline muted autoplay></video>
-    <div class="stats">
-      <div><b>FPS</b> <span id="fps">0</span></div>
-      <div><b>GPS</b> <span id="gps">-</span></div>
-      <div><b>|a|</b> <span id="acc">-</span> m/s²</div>
-      <div><b>|ω|</b> <span id="gyro">-</span> °/s</div>
-      <div><b>RTT</b> <span id="rtt">-</span> ms</div>
+    <div class="video-wrap">
+      <video id="video" playsinline muted autoplay></video>
+      <div id="overlay" class="overlay"></div>
     </div>
-    <button id="stop" class="danger">Stop</button>
+    <div class="controls">
+      <button id="switchCam" class="secondary">Switch camera</button>
+      <button id="torch" class="secondary" hidden>Torch</button>
+      <button id="stop" class="danger">Stop</button>
+    </div>
+    <div class="stats">
+      <div><b>Link</b> <span id="link">-</span></div>
+      <div><b>Sent</b> <span id="fps">0</span> fps · <span id="kbps">0</span> kb/s</div>
+      <div><b>Stream</b> <span id="cfg">-</span></div>
+      <div><b>Camera</b> <span id="camres">-</span></div>
+      <div><b>RTT</b> <span id="rtt">-</span> ms · ack <span id="ackms">-</span> ms</div>
+      <div><b>Reconnects</b> <span id="reconnects">0</span></div>
+      <div><b>GPS</b> <span id="gps">-</span></div>
+      <div><b>|a|</b> <span id="acc">-</span> m/s² · <b>|ω|</b> <span id="gyro">-</span> °/s</div>
+    </div>
   </section>
 
-  <canvas id="canvas" hidden></canvas>
+  <script src="camera.js"></script>
   <script src="sensor.js"></script>
 </body>
 </html>

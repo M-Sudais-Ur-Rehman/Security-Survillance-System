@@ -22,11 +22,17 @@ class User(Base):
 
 
 class Device(Base):
-    """A phone acting as a sensor node."""
+    """A camera / sensor node: a phone (pushes over the sensor WebSocket) or a pulled camera
+    (USB webcam, RTSP/HTTP IP camera, video file) that the server opens itself."""
     __tablename__ = "devices"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(64))
     token: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # pairing token in the sensor URL
+    kind: Mapped[str] = mapped_column(String(16), default="phone")  # phone | usb | rtsp | http | file
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)  # USB index, rtsp:// / http:// URL, file path
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    privacy_masks: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [[[x,y],...], ...] normalised polygons
+    blur_faces: Mapped[str | None] = mapped_column(String(8), default="off")  # off | unknown | all
     last_seen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     last_lon: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -48,8 +54,10 @@ class FaceEmbedding(Base):
     __tablename__ = "face_embeddings"
     id: Mapped[int] = mapped_column(primary_key=True)
     person_id: Mapped[int] = mapped_column(ForeignKey("persons.id", ondelete="CASCADE"), index=True)
-    embedding: Mapped[bytes] = mapped_column(LargeBinary)  # float32[128] from SFace
+    embedding: Mapped[bytes] = mapped_column(LargeBinary)  # float32[512] ArcFace or float32[128] SFace
     image_path: Mapped[str] = mapped_column(String(256))
+    model: Mapped[str | None] = mapped_column(String(32), nullable=True)  # which face model produced it
+    quality: Mapped[float | None] = mapped_column(Float, nullable=True)
     person: Mapped[Person] = relationship(back_populates="faces")
 
 
@@ -80,7 +88,7 @@ class Event(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), index=True, nullable=True)
-    category: Mapped[str] = mapped_column(String(16), index=True)  # person | action | anomaly | interaction | imu | geofence | system
+    category: Mapped[str] = mapped_column(String(16), index=True)  # person | action | anomaly | interaction | imu | geofence | tamper | system
     type: Mapped[str] = mapped_column(String(32), index=True)  # e.g. face_match, fall, running, loitering, fight
     severity: Mapped[str] = mapped_column(String(8), default="low")
     track_id: Mapped[int | None] = mapped_column(Integer, nullable=True)

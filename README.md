@@ -84,18 +84,27 @@ Open http://localhost:5173 and log in. The dev server proxies `/api` and `/ws` t
 
 For a single-port demo, run `npm run build`; the backend then serves the dashboard at `https://<laptop-ip>:8000/`.
 
-## 5. Connect a phone
+## 5. Connect cameras
 
-1. Dashboard → **Devices** → set the laptop address (for example `192.168.1.20:8000`) → **Register device**.
-2. Open the shown sensor link (`https://<laptop-ip>:8000/sensor/?token=…`) on the phone.
-3. Choose the back or front camera, tap **Start streaming**, and allow camera, location and motion access.
-4. Keep the screen on. The phone appears on **Live** and **Map**.
+**Phone:**
+1. Dashboard → **Devices** → name it, type *Phone* → **Add**. The link and the **QR** code already
+   use the laptop's LAN address, even when the dashboard is open on localhost.
+2. Scan the QR code with the phone, or open the link.
+3. Choose the camera, resolution and rotation, tap **Start streaming**, and allow camera, location and
+   motion access. The page keeps the screen awake, reconnects by itself and adapts quality to the Wi-Fi.
 
-No phone handy? Simulate one with a webcam or a video file:
+**USB webcam, RTSP/IP camera, HTTP stream or video file:**
+1. Dashboard → **Devices** → pick the type and enter the source (`0`, `rtsp://user:pass@ip/...`, `http://...`, `C:/clip.mp4`).
+2. Click **Test**, then **Add**. The server opens the camera and reconnects automatically if it drops.
+
+No camera handy? Simulate one or more phones with a webcam, a video file or a test pattern:
 
 ```powershell
 python backend\scripts\simulate_phone.py --token <device token> --source 0 --insecure
+python backend\scripts\camera_check.py --insecure      # live health of every camera
 ```
+
+See [docs/CAMERA.md](docs/CAMERA.md) for the streaming protocol, health metrics and tuning for CPU, AMD and NVIDIA.
 
 ## 6. Use it
 

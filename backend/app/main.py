@@ -17,7 +17,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import audit, notify  # noqa: F401  (registers audit_log / user_notify tables)
 from .api import auth, devices, events, persons, recordings, reports
 from .config import settings
-from .db import Base, SessionLocal, engine
+from .db import Base, SessionLocal, engine, ensure_columns
 from .models import User
 from .security import hash_password
 from .ws import dashboard, sensor
@@ -33,6 +33,7 @@ DASHBOARD_DIST = ROOT / "dashboard" / "dist"
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
+    ensure_columns()
     with SessionLocal() as db:
         if not db.scalar(select(User).limit(1)):
             db.add(User(username=settings.admin_username, password_hash=hash_password(settings.admin_password), role="admin"))
@@ -40,7 +41,12 @@ async def lifespan(_: FastAPI):
             log.warning("Created first admin user '%s'. Change the password!", settings.admin_username)
     n = persons.reload_gallery()
     log.info("Face gallery loaded: %d embeddings", n)
+    from .services.pipeline import manager
+    n = await manager.start_pulled_sources()
+    log.info("Started %d USB/RTSP/HTTP/file cameras", n)
     yield
+    for device_id in list(manager.pipelines):
+        manager.remove(device_id)
 
 
 app = FastAPI(title="Security Surveillance System", version="0.1.0", lifespan=lifespan)
@@ -48,17 +54,22 @@ app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, devices.router, events.router, persons.router, recordings.router, reports.router, sensor.router,
-          dashboard.router):
+for r in (auth.router, devices.info_router, devices.router, events.router, persons.router, recordings.router,
+          reports.router, sensor.router, dashboard.router):
     app.include_router(r)
 
 
 @app.get("/api/health")
 def health():
-    from .ml.face import get_face_recognizer
+    from .ml.face import get_face_recognizer, onnx_providers
     from .ml.pose_tracker import YOLO
+    from .services.pipeline import manager
+    rec = get_face_recognizer()
     return {"ok": True, "ml_enabled": settings.ml_enabled, "yolo_installed": YOLO is not None,
-            "face_models": get_face_recognizer().available}
+            "pose_model": settings.pose_model, "tracker": settings.tracker,
+            "inference_device": settings.inference_device, "onnx_providers": onnx_providers(),
+            "face_models": rec.available, "face_model": rec.model_name, "face_threshold": rec.threshold,
+            "cameras": {str(p.device_id): p.stats.state() for p in manager.pipelines.values()}}
 
 
 # Phone sensor page (same origin as the WebSocket, so one certificate covers both)
