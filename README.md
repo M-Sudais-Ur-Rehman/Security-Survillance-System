@@ -1,0 +1,127 @@
+# Security Surveillance System
+
+Multi-sensor surveillance with a web command center. Phones act as sensor nodes, streaming **camera**,
+**GPS** and **gyroscope/accelerometer** data to a laptop server. The server detects people, their actions,
+interactions and anomalies, recognises enrolled faces, records footage and raises alerts.
+
+* **Login and roles**: admin, operator and viewer accounts
+* **Live dashboard**: video from every phone with boxes, skeletons, track IDs, actions and names
+* **Live map**: phone positions, GPS trails, geofences and alert locations
+* **Wearable IMU**: motion state chart and fall detection
+* **Specific person detection**: face recognition against enrolled photos
+* **Specific action detection**: running, sitting, lying, falling, hands up, punching
+* **Interactions and anomalies**: interaction, approach, fight, loitering, crowd, fall, geofence breach
+* **Recording and storage**: manual recordings and automatic event clips (5 s before, 10 s after), snapshots, searchable event history
+
+The full design is in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
+```
+backend/          FastAPI server, ML pipeline, DB, recordings
+  app/api/        REST endpoints (auth, devices, events, rules, geofences, recordings, persons)
+  app/ws/         WebSockets: /ws/sensor (phones) and /ws/dashboard (command center)
+  app/ml/         pose_tracker, actions, face, interaction, anomaly, imu, geofence
+  app/services/   pipeline (per phone), events/alerts, recorder, dashboard hub
+  scripts/        download_models.py, make_certs.ps1, simulate_phone.py
+dashboard/        React + Vite + TypeScript command center
+sensor-client/    Web page the phones open (served by the backend at /sensor/)
+docs/             Architecture, API and message formats, DB schema, 7-day plan
+```
+
+## Requirements
+
+* Windows 10/11 laptop with **Python 3.12** (not 3.13 or 3.14: some ML wheels lag behind) and **Node.js 20+**
+* [mkcert](https://github.com/FiloSottile/mkcert) for HTTPS: `winget install FiloSottile.mkcert`
+* Phones and laptop on the **same Wi-Fi** (or the laptop on a phone hotspot)
+* Optional: an NVIDIA GPU with CUDA PyTorch for faster detection
+
+## 1. Backend setup (PowerShell)
+
+```powershell
+cd backend
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+copy .env.example .env          # then edit SECRET_KEY and ADMIN_PASSWORD
+python scripts\download_models.py
+```
+
+For GPU, install the CUDA build of PyTorch first, following https://pytorch.org/get-started/locally/
+
+## 2. HTTPS certificate (phones need it for camera, GPS and motion)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File backend\scripts\make_certs.ps1
+```
+
+This writes `certs/cert.pem` and `certs/key.pem` for your LAN IP and prints the phone URL.
+On each phone, either install mkcert's `rootCA.pem` (shown by the script), or open the page once and accept the
+certificate warning.
+
+Alternative: run the backend without TLS and use `ngrok http 8000`, then open the ngrok https URL on the phone.
+
+## 3. Run the backend
+
+```powershell
+cd backend
+.\.venv\Scripts\Activate.ps1
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --ssl-keyfile ..\certs\key.pem --ssl-certfile ..\certs\cert.pem
+```
+
+* On first start an admin user is created from `.env` (default `admin` / `admin123`; change it).
+* Check `https://localhost:8000/api/health`: it shows whether YOLO and the face models are loaded.
+* API docs are at `https://localhost:8000/docs`.
+* Allow Python through the Windows firewall on private networks when asked.
+
+## 4. Run the dashboard
+
+```powershell
+cd dashboard
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and log in. The dev server proxies `/api` and `/ws` to `https://localhost:8000`.
+
+For a single-port demo, run `npm run build`; the backend then serves the dashboard at `https://<laptop-ip>:8000/`.
+
+## 5. Connect a phone
+
+1. Dashboard → **Devices** → set the laptop address (for example `192.168.1.20:8000`) → **Register device**.
+2. Open the shown sensor link (`https://<laptop-ip>:8000/sensor/?token=…`) on the phone.
+3. Choose the back or front camera, tap **Start streaming**, and allow camera, location and motion access.
+4. Keep the screen on. The phone appears on **Live** and **Map**.
+
+No phone handy? Simulate one with a webcam or a video file:
+
+```powershell
+python backend\scripts\simulate_phone.py --token <device token> --source 0 --insecure
+```
+
+## 6. Use it
+
+* **Persons**: enrol a person with 3 to 5 clear face photos.
+* **Rules & Zones**: alert on a specific person, action, anomaly or interaction, and draw geofences
+  (`lat,lon; lat,lon; …`). Falls, fights, face matches and geofence breaches alert by default.
+* **Alerts & Events**: filter and search history, view snapshots, play the linked clip, acknowledge alerts.
+* **Recordings**: manual recordings (Record button on a live tile) and event clips.
+* **Users** (admin): add operators and viewers.
+
+## Configuration (`backend/.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SECRET_KEY` | `dev-secret-change-me` | JWT signing key |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin123` | First admin account |
+| `DATABASE_URL` | `sqlite:///./data/surveillance.db` | Any SQLAlchemy URL (Postgres works) |
+| `ML_ENABLED` | `true` | Turn off to test the web stack without ML |
+| `POSE_MODEL` | `yolo11n-pose.pt` | `yolo11s-pose.pt` is more accurate but slower |
+| `PROCESS_FPS` | `5` | Frames analysed per second per phone |
+| `FACE_MATCH_THRESHOLD` | `0.363` | SFace cosine similarity; raise it to reduce false matches |
+
+## Troubleshooting
+
+* **Phone shows no camera or sensors**: the page must be opened over `https://`. Plain http only works on localhost.
+* **iPhone has no IMU data**: tap Start again; iOS asks for motion permission only after a button tap.
+* **Phone can't reach the laptop**: check the firewall (port 8000, private network) and that both are on the same network.
+  Some campus networks block device-to-device traffic, so use a hotspot.
+* **Slow or laggy detection**: lower `PROCESS_FPS`, keep `yolo11n-pose`, or use a GPU.

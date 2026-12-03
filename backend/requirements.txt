@@ -1,0 +1,14 @@
+# Web / API
+fastapi==0.115.*
+uvicorn[standard]==0.32.*
+python-multipart>=0.0.12
+pydantic-settings>=2.5
+SQLAlchemy==2.0.*
+PyJWT>=2.9
+bcrypt>=4.2
+
+# Vision / ML  (install with Python 3.12 on Windows)
+numpy>=1.26,<2.3
+opencv-python>=4.10
+ultralytics>=8.3        # YOLO11 pose + ByteTrack tracking
+imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser
