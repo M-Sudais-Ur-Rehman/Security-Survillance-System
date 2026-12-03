@@ -15,7 +15,8 @@ export default defineConfig({
     proxy: {
       "/api": { target: backend, changeOrigin: true, secure: false },
       "/ws": { target: backend.replace(/^http/, "ws"), ws: true, changeOrigin: true, secure: false },
-      "/sensor": { target: backend, changeOrigin: true, secure: false },
+      // regex so the dashboard's own /sensors page is not proxied to the phone page
+      "^/sensor(/|$)": { target: backend, changeOrigin: true, secure: false },
     },
   },
   build: {
