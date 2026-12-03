@@ -78,10 +78,64 @@ class DeviceOut(ORM):
     last_seen: datetime | None
     last_lat: float | None
     last_lon: float | None
+    role: str | None = "both"
+    kind: str | None = "phone"
+    person_id: int | None = None
+    route_id: int | None = None
+    battery: float | None = None
     online: bool = False
     state: str = "offline"       # ok | degraded | stalled | offline (camera health)
     privacy_masks: list | None = None
     blur_faces: str | None = "off"
+
+
+class DeviceSensorConfig(BaseModel):
+    """PATCH body: any field left out is unchanged; send null to clear person_id / route_id."""
+    name: str | None = None
+    role: str | None = None  # camera | wearable | both
+    kind: str | None = None  # phone | esp32 | simulator
+    person_id: int | None = None
+    route_id: int | None = None
+
+
+class RouteIn(BaseModel):
+    name: str
+    polyline: list[list[float]]
+    corridor_m: float = 30.0
+    enabled: bool = True
+
+
+class RouteOut(ORM, RouteIn):
+    id: int
+
+
+class LabelIn(BaseModel):
+    """Label a time window of a wearable's recent signal (epoch seconds, server clock)."""
+    label: str
+    start: float
+    end: float
+
+
+class FeedbackIn(BaseModel):
+    """Operator verdict on an IMU / fusion event, saved as training data for the HAR model."""
+    correct: bool
+    label: str | None = None  # true activity when the event was wrong (e.g. "sitting")
+
+
+class FusionLinkIn(BaseModel):
+    wearable_id: int
+    camera_id: int | None = None  # null camera/track = remove the manual link
+    track_id: int | None = None
+
+
+class ImuRecordingOut(ORM):
+    id: int
+    device_id: int | None
+    label: str
+    started_at: datetime
+    seconds: float
+    source: str
+    event_id: int | None
 
 
 class PersonOut(ORM):
@@ -117,8 +171,12 @@ class AlertRuleOut(ORM, AlertRuleIn):
 
 class GeofenceIn(BaseModel):
     name: str
-    polygon: list[list[float]]
-    mode: str = "inside"
+    polygon: list[list[float]] = []
+    mode: str = "inside"  # inside (alert on enter) | outside (alert on exit) | both
+    center: list[float] | None = None  # circle zone: [lat, lon] + radius_m
+    radius_m: float | None = None
+    dwell_seconds: float | None = None
+    enabled: bool = True
 
 
 class GeofenceOut(ORM, GeofenceIn):

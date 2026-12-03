@@ -14,7 +14,7 @@ from ..camera.netinfo import phone_base_url, server_info
 from ..camera.sources import parse_source, probe_usb, redact, test_source
 from ..db import get_db
 from ..deps import get_current_user, require_role
-from ..models import Device, SensorSample, User
+from ..models import PULLED_KINDS, PUSHED_KINDS, Device, SensorSample, User, is_pulled
 from ..camera.privacy import BLUR_MODES
 from ..schemas import DeviceCreate, DeviceOut, DeviceUpdate, PrivacyIn, SourceTest, StreamConfigIn
 from ..services.hub import hub
@@ -22,7 +22,7 @@ from ..services.pipeline import manager
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
 info_router = APIRouter(tags=["devices"])
-KINDS = {"phone", "usb", "rtsp", "http", "file"}
+KINDS = set(PUSHED_KINDS) | set(PULLED_KINDS)
 
 
 def _out(d: Device) -> DeviceOut:
@@ -38,7 +38,7 @@ def _out(d: Device) -> DeviceOut:
 def _validate_source(kind: str, source: str | None) -> None:
     if kind not in KINDS:
         raise HTTPException(400, f"kind must be one of {sorted(KINDS)}")
-    if kind == "phone":
+    if not is_pulled(kind):
         return
     if not source:
         raise HTTPException(400, "source is required for USB / RTSP / HTTP / file cameras")
@@ -77,10 +77,10 @@ async def create_device(body: DeviceCreate, db: Session = Depends(get_db), _: Us
     Other kinds start streaming immediately."""
     _validate_source(body.kind, body.source)
     d = Device(name=body.name, token=secrets.token_urlsafe(16), kind=body.kind,
-               source=body.source if body.kind != "phone" else None, enabled=body.enabled)
+               source=body.source if is_pulled(body.kind) else None, enabled=body.enabled)
     db.add(d)
     db.commit()
-    if d.kind != "phone" and d.enabled:
+    if is_pulled(d.kind) and d.enabled:
         manager.start_pulled(d)
     # Tell every open dashboard so the new device shows up without a page reload.
     await hub.broadcast({"type": "devices_changed", "device_id": d.id, "change": "created"})
@@ -95,13 +95,13 @@ async def update_device(device_id: int, body: DeviceUpdate, db: Session = Depend
         raise HTTPException(404)
     if body.name is not None:
         d.name = body.name
-    if body.source is not None and d.kind != "phone":
+    if body.source is not None and is_pulled(d.kind):
         _validate_source(d.kind, body.source)
         d.source = body.source
     if body.enabled is not None:
         d.enabled = body.enabled
     db.commit()
-    if d.kind != "phone":
+    if is_pulled(d.kind):
         if d.enabled:
             manager.start_pulled(d)
         else:
@@ -131,7 +131,7 @@ async def restart_device(device_id: int, db: Session = Depends(get_db), _: User 
     if not d:
         raise HTTPException(404)
     p = manager.pipelines.get(device_id)
-    if d.kind != "phone":
+    if is_pulled(d.kind):
         if p and p.source:
             p.source.restart()
         else:

@@ -24,6 +24,8 @@ class Detection:
     face_quality: float | None = None
     face_embedding: np.ndarray | None = None  # ArcFace embedding of this frame's face (not sent to clients)
     global_id: str | None = None              # cross-camera identity, e.g. "G12" (app/ml/reid.py)
+    wearable_id: int | None = None  # set by the fusion engine when a wearable is linked to this track
+    wearer_name: str | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -54,6 +56,8 @@ class Detection:
             fx1, fy1, fx2, fy2 = self.face_bbox
             msg["face_bbox"] = [round(fx1 / w, 4), round(fy1 / h, 4), round(fx2 / w, 4), round(fy2 / h, 4)]
             msg["face_quality"] = None if self.face_quality is None else round(self.face_quality, 2)
+        if self.wearable_id is not None:
+            msg["wearable_id"], msg["wearer_name"] = self.wearable_id, self.wearer_name
         if self.keypoints is not None:
             msg["keypoints"] = [[round(float(x) / w, 4), round(float(y) / h, 4), round(float(v), 2)] for x, y, v in self.keypoints]
         return msg

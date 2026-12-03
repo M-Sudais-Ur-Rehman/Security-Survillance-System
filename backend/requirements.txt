@@ -29,3 +29,9 @@ onnxruntime>=1.18; sys_platform != "win32"
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser
 qrcode>=7.4             # QR code for pairing phones
 websockets>=12          # scripts/simulate_phone.py
+
+# Wearable activity model (ONNX): uses the onnxruntime build above (ML_DEVICE picks the provider).
+
+# Tests
+pytest>=8
+httpx>=0.27

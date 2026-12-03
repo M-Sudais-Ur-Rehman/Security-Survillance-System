@@ -15,12 +15,15 @@
 //   SensorLink.send(obj)           queue/send a JSON message
 //   SensorLink.on(type, cb)        receive server messages of a given type ("*" = all)
 //   SensorLink.connected           boolean
+// GPS, IMU, SOS, fall check, battery and activity recording live in wearable.js (window.Wearable).
 (() => {
   const $ = (id) => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const store = (k, v) => (v === undefined ? localStorage.getItem("sensor." + k) : localStorage.setItem("sensor." + k, v));
   $("token").value = params.get("token") || store("token") || localStorage.getItem("sensorToken") || "";
   for (const id of ["resolution", "rotation", "maxFps"]) if (store(id)) $(id).value = store(id);
+  $("role").value = params.get("role") || store("role") || localStorage.getItem("sensorRole") || "both";
+  const role = () => $("role").value; // camera | wearable | both
   for (const id of ["useCam", "useGps", "useImu", "autoStart", "autoTorch"]) if (store(id) !== null) $(id).checked = store(id) === "1";
 
   const QUEUE_MAX = 600;          // JSON messages kept while offline (~2 min of GPS+IMU)
@@ -68,8 +71,8 @@
       if (ws !== sock) return;
       backoff = 500; lastRx = Date.now(); inflight.clear();
       setStatus("live", "on"); banner("");
-      rawSend({ type: "hello", proto: 2, ua: navigator.userAgent, camera: camInfo, gps: $("useGps").checked,
-                imu: $("useImu").checked, screen: { w: screen.width, h: screen.height, orientation: screen.orientation?.type } });
+      rawSend({ type: "hello", proto: 2, ua: navigator.userAgent, role: role(), kind: "phone", camera: camInfo,
+                gps: $("useGps").checked, imu: $("useImu").checked, acc_unit: "m/s2", gyro_unit: "deg/s", screen: { w: screen.width, h: screen.height, orientation: screen.orientation?.type } });
       while (queue.length && open()) ws.send(JSON.stringify(queue.shift()));   // replay what was queued offline
     };
     sock.onmessage = (e) => {
@@ -91,6 +94,7 @@
         case "torch":
           if ($("autoTorch").checked && cam) cam.setTorch(!!msg.on).then((ok) => { if (ok) $("overlay").textContent = msg.on ? "flashlight on (dark scene)" : ""; });
           break;
+        default: window.Wearable?.onServerMessage(msg);   // fall_check, activity, label_ack
       }
       emit(msg);
     };
@@ -190,40 +194,6 @@
     rawSend({ type: "hello", proto: 2, ua: navigator.userAgent, camera: camInfo });
   }
 
-  // ------------------------------------------------------------------ GPS (wearable module may replace this)
-  let gpsWatch = null;
-  function startGps() {
-    gpsWatch = navigator.geolocation.watchPosition((p) => {
-      const c = p.coords;
-      send({ type: "gps", lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, speed: c.speed,
-             heading: c.heading, altitude: c.altitude, t: p.timestamp });
-      $("gps").textContent = `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} ±${Math.round(c.accuracy)}m`;
-    }, (err) => { $("gps").textContent = err.message; }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 });
-  }
-
-  // ------------------------------------------------------------------ IMU (wearable module may replace this)
-  let imuBuf = [], imuTimer = null;
-  function onMotion(e) {
-    const a = e.accelerationIncludingGravity || {}, r = e.rotationRate || {};
-    imuBuf.push({ t: Date.now(), ax: a.x || 0, ay: a.y || 0, az: a.z || 0, gx: r.alpha || 0, gy: r.beta || 0, gz: r.gamma || 0 });
-  }
-  function startImu() {
-    window.addEventListener("devicemotion", onMotion);
-    imuTimer = setInterval(() => {
-      if (!imuBuf.length) return;
-      send({ type: "imu", samples: imuBuf });
-      const s = imuBuf[imuBuf.length - 1];
-      $("acc").textContent = Math.hypot(s.ax, s.ay, s.az).toFixed(1);
-      $("gyro").textContent = Math.hypot(s.gx, s.gy, s.gz).toFixed(0);
-      imuBuf = [];
-    }, 200);
-  }
-  function stopSensors() {
-    clearInterval(imuTimer); window.removeEventListener("devicemotion", onMotion);
-    if (gpsWatch != null) navigator.geolocation.clearWatch(gpsWatch);
-    gpsWatch = null;
-  }
-
   // ------------------------------------------------------------------ wake lock
   async function keepAwake() {
     if (stopped || document.hidden) return;
@@ -249,11 +219,10 @@
     store("camera", $("cameraSelect").value);
     stopped = false;
 
-    // iOS 13+: motion permission must be requested from a user gesture
-    if ($("useImu").checked && typeof DeviceMotionEvent?.requestPermission === "function") {
-      try { await DeviceMotionEvent.requestPermission(); } catch (e) { console.warn(e); }
-    }
-    if ($("useCam").checked) {
+    store("role", role());
+    // iOS 13+: motion permission must be requested from a user gesture (the Start button)
+    await Wearable.requestPermissions({ imu: $("useImu").checked });
+    if ($("useCam").checked && role() !== "wearable") {
       cam = new SensorCamera($("video"), {
         onError: (m) => { $("overlay").textContent = m; rawSend({ type: "camera_error", error: m }); },
         onInfo: (m) => { $("overlay").textContent = m; },
@@ -273,14 +242,14 @@
     connect();
     startLinkTimers();
     if (cam) frameLoop();
-    if ($("useGps").checked) startGps();
-    if ($("useImu").checked) startImu();
+    $("video").parentElement.hidden = !cam; $("switchCam").hidden = !cam;
+    Wearable.start(send, { gps: $("useGps").checked, imu: $("useImu").checked, role: role() });
   }
 
   function stop() {
     stopped = true; frameLoopOn = false;
     clearTimeout(retryTimer); clearInterval(linkTimer); clearInterval(pingTimer); clearInterval(statsTimer);
-    stopSensors();
+    Wearable.stop();
     const s = ws; ws = null; s?.close();
     cam?.close(); cam = null;
     wakeLock?.release?.(); wakeLock = null;

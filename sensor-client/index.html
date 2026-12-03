@@ -21,6 +21,13 @@
     <label>Device token
       <input id="token" placeholder="scan the QR code on the dashboard" autocomplete="off" />
     </label>
+    <label>This phone is a
+      <select id="role">
+        <option value="both">Camera + wearable sensors</option>
+        <option value="camera">Fixed camera</option>
+        <option value="wearable">Wearable (worn by a person: motion, falls, GPS, SOS)</option>
+      </select>
+    </label>
     <label class="row"><input type="checkbox" id="useCam" checked /> Camera</label>
     <div id="camOptions" class="grid2">
       <label>Camera
@@ -81,9 +88,37 @@
       <div><b>GPS</b> <span id="gps">-</span></div>
       <div><b>|a|</b> <span id="acc">-</span> m/s² · <b>|ω|</b> <span id="gyro">-</span> °/s</div>
     </div>
+    <div id="wearablePanel" class="wearable">
+      <div class="activity-card">
+        <div class="label">Activity</div>
+        <div id="activity" class="big">…</div>
+        <div class="sub"><span id="activityConf"></span> · <span id="steps">-</span> steps</div>
+      </div>
+      <button id="sos" class="sos">HOLD FOR SOS</button>
+      <details class="collect">
+        <summary>Record training data</summary>
+        <p class="hint">Do one activity while recording (keep the phone where it is normally worn). Recordings train the activity model.</p>
+        <select id="recLabel">
+          <option>walking</option><option>running</option><option>standing</option><option>sitting</option>
+          <option>lying</option><option>upstairs</option><option>downstairs</option><option>jumping</option>
+          <option value="fall">fall (onto a mattress only!)</option><option>other</option>
+        </select>
+        <button id="recBtn">Start recording</button>
+      </details>
+    </div>
   </section>
 
+  <div id="fallCheck" class="fall-overlay" hidden>
+    <div class="overlay-box">
+      <h2>Fall detected</h2>
+      <p id="fallMsg">Are you OK? Help will be alerted in <b id="fallCount">30</b> s.</p>
+      <button id="fallOkBtn" class="ok">I'm OK</button>
+    </div>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+
   <script src="camera.js"></script>
+  <script src="wearable.js"></script>
   <script src="sensor.js"></script>
 </body>
 </html>

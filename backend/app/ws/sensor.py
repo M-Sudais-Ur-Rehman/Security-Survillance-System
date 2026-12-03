@@ -9,11 +9,15 @@ Text messages   : JSON, see docs/ARCHITECTURE.md section 4.2 and docs/CAMERA.md:
   {"type":"ping","t":ms,"stats":{"sent_fps":..,"inflight":..,"blocked":0..1,"encode_ms":..}}
   {"type":"spong","t":<server ms echoed>,"pt":<phone ms>}
   {"type":"camera_error","error":"..."}
+  {"type":"sos"} | {"type":"fall_ok","event_id":..} | {"type":"label","label":"walking"|null}
+  {"type":"battery","level":0..1,"charging":bool}  {"type":"visibility",..}  (wearables, docs/SENSORS.md)
+  hello may also carry "role" (camera | wearable | both) and "kind" (phone | esp32 | simulator).
 Server -> phone :
   {"type":"config","fps":8,"quality":0.65,"width":640,"max_inflight":3}   (adaptive, any time)
   {"type":"ack","seq":n}            after every binary frame (flow control)
   {"type":"pong","t":ms}            answer to ping (phone-side RTT)
   {"type":"sping","t":server_ms}    every 2 s (server-side RTT + clock offset)
+  {"type":"fall_check","event_id":..,"seconds":30} | {"type":"activity",...} | {"type":"label_ack",...}
   close 4401 = bad token, 4409 = replaced by a newer connection of the same device
 
 Reliability rules
@@ -57,6 +61,7 @@ async def sensor_ws(ws: WebSocket, token: str):
         log.info("Device %s: replacing previous connection", device.id)
         with contextlib.suppress(Exception):
             await old.close(code=4409)
+    pipe.attach(pipe.send_phone)  # wearable feedback (fall check, activity) goes to the current connection
     pipe.stats.on_connect()
     mark_seen(device.id)
     await hub.broadcast({"type": "device_status", "device_id": device.id, "name": device.name, "online": True})
@@ -118,10 +123,11 @@ async def sensor_ws(ws: WebSocket, token: str):
             elif kind == "hello":
                 log.info("Device %s hello: %s", device.id, {k: v for k, v in data.items() if k != "ua"})
                 pipe.hello = data
+                await pipe.on_message(kind, data)
             elif kind == "camera_error":
                 pipe.stats.last_error = str(data.get("error"))[:200]
                 log.warning("Device %s camera error: %s", device.id, pipe.stats.last_error)
-            elif hasattr(pipe, "on_message"):  # extension point for other sensor message types
+            elif kind:  # sos, fall_ok, label, battery, visibility, sensor_error
                 await pipe.on_message(kind, data)
     except WebSocketDisconnect:
         pass

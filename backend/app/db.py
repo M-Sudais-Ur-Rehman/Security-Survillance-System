@@ -23,14 +23,15 @@ def get_db():
         db.close()
 
 
-def ensure_columns() -> list[str]:
+def ensure_columns(eng=None) -> list[str]:
     """Tiny forward-only migration: add columns that exist on the models but not yet in the database
     (SQLAlchemy create_all only creates missing *tables*). Lets new nullable/defaulted columns ship
     without asking users to delete their database. Returns the columns added."""
+    eng = eng if eng is not None else engine
     added = []
-    insp = inspect(engine)
+    insp = inspect(eng)
     existing_tables = set(insp.get_table_names())
-    with engine.begin() as conn:
+    with eng.begin() as conn:
         for table in Base.metadata.sorted_tables:
             if table.name not in existing_tables:
                 continue
@@ -38,7 +39,7 @@ def ensure_columns() -> list[str]:
             for col in table.columns:
                 if col.name in have:
                     continue
-                ddl_type = col.type.compile(dialect=engine.dialect)
+                ddl_type = col.type.compile(dialect=eng.dialect)
                 default = ""
                 if col.default is not None and getattr(col.default, "is_scalar", False):
                     v = col.default.arg

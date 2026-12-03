@@ -75,6 +75,18 @@ class Settings(BaseSettings):
     action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted
     action_pseudo_label_conf: float = 0.0  # >0 (e.g. 0.95) saves very confident live predictions as low-weight samples
 
+    # Hardware for the wearable HAR ONNX model: auto (= CPU, it is tiny) | cpu | dml | rocm | cuda
+    ml_device: str = "auto"
+
+    # Wearable + GPS (see docs/SENSORS.md)
+    gps_max_accuracy_m: float = 75.0
+    gps_loiter_radius_m: float = 25.0
+    gps_loiter_seconds: float = 300.0
+    gps_speed_limit_mps: float = 0.0  # 0 disables speeding alerts
+    gps_lost_seconds: float = 60.0
+    fall_check_seconds: int = 30  # wearer can cancel a fall alarm ("I'm OK") within this time
+    fusion_max_camera_distance_m: float = 80.0
+
     # Event-clip recording
     record_fps: float = 10.0  # constant output frame rate of MP4 clips (variable input is retimed)
     clip_pre_seconds: float = 5.0
@@ -110,8 +122,13 @@ class Settings(BaseSettings):
         raw = self.action_labels if task == "action" else self.interaction_labels
         return [a.strip() for a in raw.split(",") if a.strip()]
 
+    @property
+    def imu_dataset_dir(self) -> Path:
+        return self.data_dir / "imu_dataset"
+
 
 settings = Settings()
 for d in (settings.data_dir, settings.recordings_dir, settings.snapshots_dir, settings.faces_dir, settings.models_dir,
-          settings.action_dataset_dir, settings.action_windows_dir, settings.action_models_dir):
+          settings.action_dataset_dir, settings.action_windows_dir, settings.action_models_dir,
+          settings.imu_dataset_dir):
     d.mkdir(parents=True, exist_ok=True)
