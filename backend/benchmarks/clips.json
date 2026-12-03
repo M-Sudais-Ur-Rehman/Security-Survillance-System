@@ -1,0 +1,149 @@
+{
+ "_comment": "Real-video regression benchmark (scripts/benchmark_clips.py). 'segments' are hand-labelled frame ranges; region = normalised [x1,y1,x2,y2] the person's box centre must be in (omitted = largest person). 'negative' clips contain no incidents, so any alarm event there is a false alarm. Clips are public sample videos.",
+ "clips": [
+  {
+   "name": "fall_livingroom",
+   "url": "https://raw.githubusercontent.com/GajuuzZ/Human-Falling-Detect-Tracks/master/sample1.gif",
+   "file": "sample1.gif",
+   "segments": [
+    {
+     "start": 15,
+     "end": 65,
+     "label": "sitting"
+    },
+    {
+     "start": 100,
+     "end": 135,
+     "label": "walking"
+    },
+    {
+     "start": 143,
+     "end": 160,
+     "label": "falling"
+    },
+    {
+     "start": 175,
+     "end": 263,
+     "label": "lying"
+    }
+   ],
+   "expect_fall": [
+    140,
+    230
+   ]
+  },
+  {
+   "name": "classroom",
+   "url": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/classroom.mp4",
+   "file": "classroom.mp4",
+   "segments": [
+    {
+     "start": 0,
+     "end": 100,
+     "label": "sitting",
+     "region": [
+      0.55,
+      0.3,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "start": 165,
+     "end": 450,
+     "label": "standing",
+     "region": [
+      0.55,
+      0.3,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "start": 500,
+     "end": 983,
+     "label": "sitting",
+     "region": [
+      0.55,
+      0.3,
+      1.0,
+      1.0
+     ]
+    },
+    {
+     "start": 0,
+     "end": 983,
+     "label": "sitting",
+     "region": [
+      0.05,
+      0.5,
+      0.25,
+      0.85
+     ]
+    },
+    {
+     "start": 0,
+     "end": 983,
+     "label": "sitting",
+     "region": [
+      0.22,
+      0.4,
+      0.34,
+      0.7
+     ]
+    },
+    {
+     "start": 0,
+     "end": 600,
+     "label": "sitting",
+     "region": [
+      0.36,
+      0.4,
+      0.6,
+      0.75
+     ]
+    },
+    {
+     "start": 800,
+     "end": 983,
+     "label": "sitting",
+     "region": [
+      0.36,
+      0.4,
+      0.6,
+      0.75
+     ]
+    }
+   ],
+   "negative": true
+  },
+  {
+   "name": "store_aisle_crowd",
+   "url": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/store-aisle-detection.mp4",
+   "file": "store-aisle-detection.mp4",
+   "negative": true,
+   "segments": []
+  },
+  {
+   "name": "warehouse_walk",
+   "url": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/worker-zone-detection.mp4",
+   "file": "worker-zone-detection.mp4",
+   "negative": true,
+   "segments": []
+  },
+  {
+   "name": "hallway_walk_pause",
+   "url": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/face-demographics-walking-and-pause.mp4",
+   "file": "face-demographics-walking-and-pause.mp4",
+   "negative": true,
+   "segments": []
+  },
+  {
+   "name": "people_walking",
+   "url": "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4",
+   "file": "people-detection.mp4",
+   "negative": true,
+   "segments": []
+  }
+ ]
+}

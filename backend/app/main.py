@@ -3,6 +3,7 @@
 Run (from backend/):
   uvicorn app.main:app --host 0.0.0.0 --port 8000 --ssl-keyfile ../certs/key.pem --ssl-certfile ../certs/cert.pem
 """
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,7 +16,7 @@ from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import audit, notify  # noqa: F401  (registers audit_log / user_notify tables)
-from .api import auth, devices, events, persons, recordings, reports
+from .api import actions, auth, devices, events, persons, recordings, reports
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_columns
 from .models import User
@@ -41,10 +42,13 @@ async def lifespan(_: FastAPI):
             log.warning("Created first admin user '%s'. Change the password!", settings.admin_username)
     n = persons.reload_gallery()
     log.info("Face gallery loaded: %d embeddings", n)
+    from .ml.learning.trainer import auto_retrain_loop
     from .services.pipeline import manager
+    retrain_task = asyncio.create_task(auto_retrain_loop())
     n = await manager.start_pulled_sources()
     log.info("Started %d USB/RTSP/HTTP/file cameras", n)
     yield
+    retrain_task.cancel()
     for device_id in list(manager.pipelines):
         manager.remove(device_id)
 
@@ -54,21 +58,23 @@ app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (auth.router, devices.info_router, devices.router, events.router, persons.router, recordings.router,
-          reports.router, sensor.router, dashboard.router):
+for r in (actions.router, auth.router, devices.info_router, devices.router, events.router, persons.router,
+          recordings.router, reports.router, sensor.router, dashboard.router):
     app.include_router(r)
 
 
 @app.get("/api/health")
 def health():
     from .ml.face import get_face_recognizer, onnx_providers
-    from .ml.pose_tracker import YOLO
+    from .ml.learning.registry import TASKS, get_registry
+    from .ml.pose_tracker import YOLO, describe_backend
     from .services.pipeline import manager
     rec = get_face_recognizer()
     return {"ok": True, "ml_enabled": settings.ml_enabled, "yolo_installed": YOLO is not None,
-            "pose_model": settings.pose_model, "tracker": settings.tracker,
+            "pose_model": settings.pose_model, "tracker": settings.tracker, "pose": describe_backend(),
             "inference_device": settings.inference_device, "onnx_providers": onnx_providers(),
             "face_models": rec.available, "face_model": rec.model_name, "face_threshold": rec.threshold,
+            "active_models": {t: get_registry(t).active_version() for t in TASKS},
             "cameras": {str(p.device_id): p.stats.state() for p in manager.pipelines.values()}}
 
 

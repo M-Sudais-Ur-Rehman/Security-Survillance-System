@@ -9,8 +9,12 @@ see app/camera/sources.py) and go through DevicePipeline.on_frame():
                                                            so a slow model never builds lag)
   analysis loop (<= PROCESS_FPS, in a worker thread):
      decode -> quality metrics + low-light enhancement -> PoseTracker (YOLO11-pose + BoT-SORT)
-     -> ActionRecognizer -> FaceStage (whole-frame faces, quality gate, identity voting)
-     -> InteractionDetector + AnomalyDetector -> frame hooks -> EventService -> DashboardHub
+     -> LearnedActionRecognizer -> FaceStage (whole-frame faces, quality gate, identity voting)
+     -> LearnedInteractionDetector + AnomalyDetector -> frame hooks -> EventService -> DashboardHub
+
+Action and interaction events carry their keypoint window so operators can confirm/correct them
+(training data, docs/ACTION_LEARNING.md). start_labeling() records labelled windows for the
+dashboard's "Model training" recording tool.
   health loop (1 Hz): camera_health broadcast, adaptive phone quality, stall detection.
 
 Pipelines outlive short disconnects (STREAM_GRACE_SECONDS) so tracker state, identities and an
@@ -47,6 +51,15 @@ from ..models import Device, Geofence, SensorSample
 from .events import get_event_service
 from .hub import hub
 from .recorder import DeviceRecorder
+
+MIN_VISIBLE_KP = 7  # action events need a reasonably complete skeleton (not a head-and-shoulders crop)
+
+
+def pose_ok(d: Detection) -> bool:
+    if d.keypoints is None:
+        return False
+    vis = d.keypoints[:, 2] >= 0.4
+    return int(vis.sum()) >= MIN_VISIBLE_KP and bool(vis[11] or vis[12])
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +123,7 @@ class DevicePipeline:
         self.source: CaptureSource | None = None
         self.close_handle: asyncio.TimerHandle | None = None
         self.timings: dict[str, float] = {}
+        self.labeling: dict | None = None  # active labelled-clip recording (dashboard "Model training" page)
         # ML components are created lazily on the first frame (wearable-only phones never load YOLO)
         self._ml_ready = False
         self._ml_loading: asyncio.Task | None = None
@@ -119,14 +133,13 @@ class DevicePipeline:
 
     # ---------- ML (lazy) ----------
     def _init_ml(self) -> None:
-        from ..ml.actions import ActionRecognizer
         from ..ml.anomaly import AnomalyDetector
         from ..ml.face_stage import FaceStage
-        from ..ml.interaction import InteractionDetector
+        from ..ml.learning.live import LearnedActionRecognizer, LearnedInteractionDetector
         from ..ml.pose_tracker import PoseTracker
         self.pose = PoseTracker()
-        self.actions = ActionRecognizer()
-        self.interactions = InteractionDetector()
+        self.actions = LearnedActionRecognizer(self.device_id)
+        self.interactions = LearnedInteractionDetector(self.actions, self.device_id)
         self.anomalies = AnomalyDetector()
         self.faces = FaceStage()
         self._ml_ready = True
@@ -206,6 +219,8 @@ class DevicePipeline:
             "jpeg": base64.b64encode(item.jpeg).decode(), "width": w, "height": h,
             "detections": dets, "det_age_ms": round((time.time() - self.last_det_ts) * 1000) if live and self.last_det_ts else 0,
             "recording": self.recorder.active,
+            "labeling": self.labeling_status(),
+            "models": self.model_versions(),
             "latency_ms": round(self.stats.latency_ms or 0),
         }, self.device_id)
 
@@ -324,16 +339,67 @@ class DevicePipeline:
         events += face_events
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
-            if d.action not in ("standing", "walking", "unknown"):
-                events.append(DetectedEvent("action", d.action, d.conf, d.track_id, d.person_id))
+            if d.action not in ("standing", "walking", "unknown") and pose_ok(d) and \
+                    (d.action_conf is None or d.action_conf >= settings.action_event_min_conf):
+                events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
-        events += self.anomalies(dets, now)
+        events += self.anomalies(dets, now, (w, h))
+        for ev in events:  # keep the person's keypoint window so the label can be reviewed and learned from
+            if ev.window is None and ev.track_id is not None and ev.category in ("action", "anomaly"):
+                ev.window, ev.task = self.actions.window(ev.track_id), "action"
+        self._label_step(dets, now)
         if settings.reid_enabled:
             from ..ml.reid import get_reid
             t = time.time()
             events += get_reid().observe(self.device_id, self.name, dets + face_only, det_img, now)
             self.timings["reid_ms"] = (time.time() - t) * 1000
         return dets + face_only, events, (w, h)
+
+    # ---------- learned models ----------
+    def model_versions(self) -> dict | None:
+        if self.actions is None:
+            return None
+        return {"action": self.actions.model_version, "interaction": self.interactions.version or 0}
+
+    # ---------- labelled clip recording (training data) ----------
+    def start_labeling(self, task: str, label: str, seconds: float, delay: float, user_id: int | None) -> dict:
+        now = time.time()
+        self.labeling = {"task": task, "label": label, "start": now + delay, "end": now + delay + seconds,
+                         "group": f"rec:{self.device_id}:{int(now)}", "count": 0, "last": 0.0, "user_id": user_id,
+                         "done": False}
+        return self.labeling_status()
+
+    def labeling_status(self) -> dict | None:
+        L = self.labeling
+        if not L:
+            return None
+        now = time.time()
+        state = "done" if L["done"] else "countdown" if now < L["start"] else "recording"
+        return {"task": L["task"], "label": L["label"], "state": state, "count": L["count"],
+                "remaining": round(max(0.0, (L["start"] if state == "countdown" else L["end"]) - now), 1)}
+
+    def _label_step(self, dets: list[Detection], now: float) -> None:
+        from ..ml.learning.dataset import add_sample
+        from ..ml.learning.windows import duration
+        L = self.labeling
+        if not L or L["done"] or now < L["start"]:
+            return
+        if now > L["end"]:
+            L["done"] = True
+            return
+        if now - L["last"] < 0.5 or not dets:
+            return
+        people = sorted(dets, key=lambda d: d.height, reverse=True)  # the main subject(s) = largest in frame
+        if L["task"] == "action":
+            win = self.actions.window(people[0].track_id, since=L["start"])
+        elif len(people) >= 2:
+            win = self.actions.pair_window(people[0].track_id, people[1].track_id, since=L["start"])
+        else:
+            win = None
+        if win is not None and duration(win) >= 1.0:
+            add_sample(L["task"], win, L["label"], "recorded", L["group"], device_id=self.device_id, user_id=L["user_id"])
+            L["count"] += 1
+            L["last"] = now
 
     # ---------- health / adaptation ----------
     async def _health_loop(self) -> None:

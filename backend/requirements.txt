@@ -13,7 +13,19 @@ opencv-python>=4.10
 ultralytics>=8.3.100    # YOLO11 pose + BoT-SORT / ByteTrack tracking
 openvino>=2024.4        # 2-3x faster YOLO on CPU (auto-exported on first start; POSE_RUNTIME=torch to disable)
 lap>=0.5.12             # linear assignment for the trackers (tracking stalls without it)
-onnxruntime>=1.18       # ArcFace/SCRFD face models. AMD/Intel GPU on Windows: pip install onnxruntime-directml instead
+scikit-learn>=1.5       # gradient-boosting action / interaction classifier
+joblib>=1.4
+onnx>=1.16              # exporting the pose model (scripts/export_pose.py)
+
+# ONNX Runtime (ArcFace/SCRFD faces, exported pose models). One build only:
+#   onnxruntime-directml   AMD / Intel / NVIDIA GPU on Windows (e.g. RX 6600)   <- research PC
+#   onnxruntime-gpu        NVIDIA CUDA
+#   onnxruntime            CPU only
+onnxruntime-directml>=1.18; sys_platform == "win32"
+onnxruntime>=1.18; sys_platform != "win32"
+
+# Optional GPU training of the ST-GCN on Windows + AMD/Intel: pip install torch-directml
+# (it pins its own torch version). On Linux + AMD use the ROCm build of PyTorch instead.
 imageio-ffmpeg>=0.5     # bundled ffmpeg -> H.264 MP4 recordings that play in the browser
 qrcode>=7.4             # QR code for pairing phones
 websockets>=12          # scripts/simulate_phone.py

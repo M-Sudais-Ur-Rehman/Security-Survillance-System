@@ -24,10 +24,11 @@ class Settings(BaseSettings):
     # Person detection + pose + tracking (YOLO11-pose). Exported weights also work:
     # yolo11s-pose.onnx, yolo11n-pose_openvino_model/ (fastest on Intel CPUs)  -> scripts/export_models.py
     pose_model: str = "yolo11n-pose.pt"
-    pose_runtime: str = "auto"  # auto | torch | openvino | onnx  (auto = OpenVINO on CPU if installed)
+    pose_runtime: str = "auto"  # auto | torch | openvino | onnx | dml | onnx-native  (auto = OpenVINO on CPU if installed)
+    pose_device: str = ""       # overrides INFERENCE_DEVICE for the pose model: auto | cpu | cuda | rocm | directml | mps
     pose_imgsz: int = 640
-    pose_conf: float = 0.25
-    pose_half: bool = False  # FP16 on CUDA
+    pose_conf: float = 0.25  # low-score boxes feed the tracker's second matching stage; action events have their own gate
+    pose_half: bool = True   # FP16 on CUDA/ROCm (ignored elsewhere)
     tracker: str = "botsort"  # botsort (camera-motion compensation + re-ID) | bytetrack (fastest)
 
     # Face recognition (see app/ml/face.py)
@@ -61,6 +62,19 @@ class Settings(BaseSettings):
     server_port: int = 8000
     server_scheme: str = "https"
 
+    # Learned action classifier + human-in-the-loop retraining (app/ml/learning/)
+    action_labels: str = "standing,walking,running,sitting,lying,falling,hands_up,punching,kicking"
+    interaction_labels: str = "no_interaction,talking,handshake,hug,pushing,fighting"
+    action_model_archs: str = "gbm,stgcn"  # candidates trained on every retrain; the best on the holdout set wins
+    action_device: str = "auto"  # where ST-GCN trains / runs: auto | cpu | cuda:0
+    stgcn_epochs: int = 80
+    action_hold_frames: int = 2  # a new action label must win this many frames in a row before it is shown
+    action_event_min_conf: float = 0.5  # learned-model action events below this probability are not raised
+    action_auto_retrain_after: int = 25  # retrain after this many new human-labelled samples (0 = off)
+    action_retrain_hours: float = 0.0  # also retrain on a timer if there is new data (0 = off)
+    action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted
+    action_pseudo_label_conf: float = 0.0  # >0 (e.g. 0.95) saves very confident live predictions as low-weight samples
+
     # Event-clip recording
     record_fps: float = 10.0  # constant output frame rate of MP4 clips (variable input is retimed)
     clip_pre_seconds: float = 5.0
@@ -80,7 +94,24 @@ class Settings(BaseSettings):
     def faces_dir(self) -> Path:
         return self.data_dir / "faces"
 
+    @property
+    def action_dataset_dir(self) -> Path:
+        return self.data_dir / "action_dataset"
+
+    @property
+    def action_windows_dir(self) -> Path:
+        return self.data_dir / "action_windows"
+
+    @property
+    def action_models_dir(self) -> Path:
+        return self.models_dir / "actions"
+
+    def labels_for(self, task: str) -> list[str]:
+        raw = self.action_labels if task == "action" else self.interaction_labels
+        return [a.strip() for a in raw.split(",") if a.strip()]
+
 
 settings = Settings()
-for d in (settings.data_dir, settings.recordings_dir, settings.snapshots_dir, settings.faces_dir, settings.models_dir):
+for d in (settings.data_dir, settings.recordings_dir, settings.snapshots_dir, settings.faces_dir, settings.models_dir,
+          settings.action_dataset_dir, settings.action_windows_dir, settings.action_models_dir):
     d.mkdir(parents=True, exist_ok=True)

@@ -127,3 +127,25 @@ class SensorSample(Base):
     acc_mag: Mapped[float | None] = mapped_column(Float, nullable=True)  # |accelerationIncludingGravity| m/s^2
     gyro_mag: Mapped[float | None] = mapped_column(Float, nullable=True)  # |rotationRate| deg/s
     motion_state: Mapped[str | None] = mapped_column(String(16), nullable=True)  # still | walking | running | fall
+
+
+class ActionSample(Base):
+    """One labelled pose-keypoint window for the learned action / interaction classifiers (see app/ml/learning/).
+
+    The raw window (timestamps, keypoints, boxes) lives in an .npz file so features can change
+    without re-collecting data. Samples come from operator feedback on events, the recording tool,
+    imported videos, or (optionally) high-confidence pseudo-labels.
+    """
+    __tablename__ = "action_samples"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    task: Mapped[str] = mapped_column(String(16), default="action", index=True)  # action (1 person) | interaction (2 people)
+    label: Mapped[str] = mapped_column(String(32), index=True)
+    source: Mapped[str] = mapped_column(String(16), index=True)  # recorded | confirmed | corrected | imported | pseudo
+    split: Mapped[str] = mapped_column(String(8), default="train", index=True)  # train | holdout
+    group: Mapped[str] = mapped_column(String(64), index=True)  # recording session / event / video: never split across train+holdout
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    path: Mapped[str] = mapped_column(String(256))
+    device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), nullable=True)
+    event_id: Mapped[int | None] = mapped_column(ForeignKey("events.id"), nullable=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)

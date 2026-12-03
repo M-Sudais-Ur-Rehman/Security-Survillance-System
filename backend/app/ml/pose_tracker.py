@@ -11,6 +11,13 @@ Tracker choice (TRACKER=botsort|bytetrack):
 The tracker's lost-track buffer is sized in *seconds* (TRACK_BUFFER_SECONDS * PROCESS_FPS frames)
 so it behaves the same whether the server analyses 2 or 20 frames per second. The `lap` package
 must be installed (tracking silently stalls without it on some ultralytics versions).
+
+Runtimes (POSE_RUNTIME, device from POSE_DEVICE, falling back to INFERENCE_DEVICE):
+* .pt weights: PyTorch (CUDA / ROCm / MPS / CPU), or auto-exported to OpenVINO (CPU) or ONNX + DirectML.
+* *.onnx: ultralytics with the ONNX Runtime session forced onto DirectML / CUDA (keeps BoT-SORT).
+  POSE_RUNTIME=onnx-native uses our own ONNX Runtime decoder + ByteTrack instead (pose_onnx.py); it is
+  also the automatic fallback when ultralytics is not installed.
+Model size is just the file: yolo11n/s/m/l/x-pose (n = fastest, x = most accurate).
 """
 from __future__ import annotations
 
@@ -37,13 +44,27 @@ _tracker_yaml_lock = threading.Lock()
 _export_lock = threading.Lock()
 
 
+def device_pref() -> str:
+    """POSE_DEVICE if set, else INFERENCE_DEVICE; normalised to auto | cpu | cuda[:n] | dml | mps."""
+    d = (settings.pose_device or settings.inference_device or "auto").lower()
+    return {"directml": "dml", "rocm": "cuda", "": "auto"}.get(d, d)
+
+
 def torch_device() -> str | None:
-    d = settings.inference_device.lower()
-    if d in ("auto", ""):
+    d = device_pref()
+    if d == "auto":
         return None  # ultralytics picks CUDA if available, else CPU
-    if d in ("dml", "directml"):
+    if d == "dml":
         return "cpu"  # torch has no DirectML; use an exported ONNX model for GPU via ONNX Runtime
     return d
+
+
+def _cuda() -> bool:
+    try:
+        import torch
+        return torch.cuda.is_available() and device_pref() not in ("cpu", "dml", "mps")
+    except Exception:
+        return False
 
 
 def _dml_available() -> bool:
@@ -92,7 +113,7 @@ def resolve_weights() -> str:
     if runtime == "auto":
         try:
             import torch
-            gpu = torch.cuda.is_available() and settings.inference_device.lower() not in ("cpu", "dml")
+            gpu = torch.cuda.is_available() and device_pref() not in ("cpu", "dml")
         except Exception:
             gpu = False
         try:
@@ -100,7 +121,7 @@ def resolve_weights() -> str:
             have_ov = True
         except ImportError:
             have_ov = False
-        want_dml = settings.inference_device.lower() in ("auto", "dml", "directml")
+        want_dml = device_pref() in ("auto", "dml", "directml")
         if gpu:
             runtime = "torch"
         elif want_dml and _dml_available():
@@ -150,14 +171,31 @@ def tracker_config(fps: float, reid: bool = True) -> str:
     return str(path)
 
 
+_last_runtime = {"runtime": "none"}
+
+
+def describe_backend() -> dict:
+    """What the pose model runs on (for /api/health and scripts/export_pose.py)."""
+    return {"model": settings.pose_model, "runtime": _last_runtime["runtime"], "device": device_pref(),
+            "tracker": settings.tracker, "imgsz": settings.pose_imgsz, "ultralytics": YOLO is not None}
+
+
 class PoseTracker:
     def __init__(self) -> None:
         self.model = None
+        self.onnx = None
         self.tracker_path: str | None = None
         self.runtime = "none"
         self.device = torch_device()
-        if YOLO is None or not settings.ml_enabled:
-            log.warning("ultralytics not available or ML disabled: person detection is off")
+        if not settings.ml_enabled:
+            log.warning("ML disabled: person detection is off")
+            return
+        native = settings.pose_runtime.lower() == "onnx-native" or (YOLO is None and settings.pose_model.endswith(".onnx"))
+        if native:
+            self._init_native_onnx()
+            return
+        if YOLO is None:
+            log.warning("ultralytics not available: person detection is off")
             return
         try:
             weights = resolve_weights()
@@ -166,15 +204,32 @@ class PoseTracker:
             if weights.endswith(".onnx"):
                 self._warmup_onnx()
             self.tracker_path = tracker_config(settings.process_fps, reid=weights.endswith(".pt"))
+            _last_runtime["runtime"] = self.runtime
             log.info("Pose model %s (%s), tracker %s", weights, self.runtime, self.tracker_path)
         except Exception:
             log.exception("could not load pose model %s", settings.pose_model)
             self.model = None
 
+    def _init_native_onnx(self) -> None:
+        path = settings.models_dir / settings.pose_model
+        weights = str(path) if path.exists() else settings.pose_model
+        if not weights.endswith(".onnx"):
+            log.warning("POSE_RUNTIME=onnx-native needs an .onnx POSE_MODEL (scripts/export_pose.py)")
+            return
+        try:
+            from .pose_onnx import OnnxPose
+            self.onnx = OnnxPose(weights, settings.pose_imgsz, device_pref(), conf=settings.pose_conf)
+            self.runtime = "onnx-native"
+            _last_runtime["runtime"] = self.runtime
+        except ImportError:
+            log.warning("onnxruntime not installed (pip install onnxruntime-directml): person detection is off")
+        except Exception:
+            log.exception("could not load ONNX pose model %s", weights)
+
     def _warmup_onnx(self) -> None:
         """Create the ONNX Runtime session now, with the best GPU provider (DirectML / CUDA)."""
-        from ..ml.face import onnx_providers
-        providers = onnx_providers()
+        from .learning.devices import onnx_providers
+        providers = onnx_providers(device_pref())
         dummy = np.zeros((settings.pose_imgsz, settings.pose_imgsz, 3), np.uint8)
         with _force_ort_providers(providers):
             self.model.predict(dummy, imgsz=settings.pose_imgsz, verbose=False)
@@ -193,21 +248,25 @@ class PoseTracker:
 
     @property
     def available(self) -> bool:
-        return self.model is not None
+        return self.model is not None or self.onnx is not None
 
     def reset(self) -> None:
-        """Forget all tracks (e.g. the camera was offline for a long time)."""
-        if self.model is not None and getattr(self.model, "predictor", None) is not None:
+        """Forget all tracks (e.g. the camera was offline for a long time, or between imported videos)."""
+        if self.onnx is not None:
+            self.onnx.reset()
+        elif self.model is not None and getattr(self.model, "predictor", None) is not None:
             for t in getattr(self.model.predictor, "trackers", []) or []:
                 t.reset()
 
     def __call__(self, frame: np.ndarray) -> list[Detection]:
+        if self.onnx is not None:
+            return self.onnx(frame)
         if self.model is None:
             return []
         kw = dict(persist=True, classes=[0], conf=settings.pose_conf, imgsz=settings.pose_imgsz,
                   tracker=self.tracker_path, verbose=False)
-        if settings.pose_half:
-            kw["half"] = True
+        if settings.pose_half and self.runtime == "torch" and _cuda():
+            kw["half"] = True  # FP16 only helps on CUDA/ROCm; newer ultralytics warns otherwise
         if self.device:
             kw["device"] = self.device
         res = self.model.track(frame, **kw)[0]
