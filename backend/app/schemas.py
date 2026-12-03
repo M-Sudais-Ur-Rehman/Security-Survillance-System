@@ -27,6 +27,17 @@ class UserCreate(BaseModel):
     role: str = "operator"
 
 
+class UserUpdate(BaseModel):
+    role: str | None = None
+    is_active: bool | None = None
+    password: str | None = None
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str
+
+
 class DeviceCreate(BaseModel):
     name: str
 
@@ -57,6 +68,15 @@ class AlertRuleIn(BaseModel):
     severity: str = "medium"
     record_clip: bool = True
     enabled: bool = True
+
+
+class AlertRulePatch(BaseModel):
+    name: str | None = None
+    target: str | None = None
+    device_id: int | None = None
+    severity: str | None = None
+    record_clip: bool | None = None
+    enabled: bool | None = None
 
 
 class AlertRuleOut(ORM, AlertRuleIn):

@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root { color-scheme: dark; }
+  html, body, #root { height: 100%; }
+  body { font-feature-settings: "cv11", "ss01"; }
+  ::selection { background: rgba(34, 211, 238, .3); }
+  * { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 8px; }
+  *::-webkit-scrollbar-thumb:hover { background: #334155; }
+  select option { background: #0b1220; }
+  input[type="datetime-local"]::-webkit-calendar-picker-indicator, input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(.7); }
+}
+
+@layer utilities {
+  .bg-grid {
+    background-image:
+      radial-gradient(1200px 600px at 10% -10%, rgba(34, 211, 238, .06), transparent 60%),
+      radial-gradient(900px 500px at 110% 10%, rgba(139, 92, 246, .05), transparent 60%);
+  }
+  .scanlines::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(255,255,255,.015) 0 1px, transparent 1px 3px);
+  }
+}
+
+@keyframes wiggle { 0%,100% { transform: rotate(0) } 15% { transform: rotate(-14deg) } 30% { transform: rotate(12deg) } 45% { transform: rotate(-8deg) } 60% { transform: rotate(4deg) } }
+
+/* Leaflet dark theme */
+.leaflet-container { background: #070b14; font-family: inherit; }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #0f172a; color: #e2e8f0; border: 1px solid #1e293b; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.leaflet-popup-content { margin: 10px 14px; font-size: 13px; }
+.leaflet-bar a { background: #0f172a !important; color: #cbd5e1 !important; border-color: #1e293b !important; }
+.leaflet-bar a:hover { background: #1e293b !important; }
+.leaflet-control-attribution { background: rgba(7, 11, 20, .7) !important; color: #64748b !important; }
+.leaflet-control-attribution a { color: #94a3b8 !important; }
+.leaflet-tooltip { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
+.leaflet-tooltip:before { display: none; }
+.device-pin { position: relative; }
+.device-pin .ring { position: absolute; inset: -8px; border-radius: 9999px; animation: pulse-ring 1.8s cubic-bezier(.2,.6,.4,1) infinite; }
+@keyframes pulse-ring { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(1.8); opacity: 0 } }
+
+/* sonner toasts in theme */
+[data-sonner-toaster] [data-sonner-toast] { background: #0f172a !important; border: 1px solid #1e293b !important; color: #e2e8f0 !important; }
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] { border-color: rgba(239,68,68,.55) !important; box-shadow: 0 0 30px -8px rgba(239,68,68,.6) !important; }
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] { border-color: rgba(251,146,60,.5) !important; }
+[data-sonner-toaster] [data-sonner-toast] [data-description] { color: #94a3b8 !important; }
+[data-sonner-toaster] [data-sonner-toast] [data-button] { background: #22d3ee !important; color: #020617 !important; }
+
+/* Accessibility */
+:focus-visible { outline: 2px solid rgba(34, 211, 238, .7); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}
+
+/* Print / Save-as-PDF: light theme so reports are readable on paper */
+@media print {
+  @page { margin: 12mm; }
+  html, body, #root { height: auto !important; background: #fff !important; }
+  body * { color: #0f172a !important; border-color: #cbd5e1 !important; box-shadow: none !important; text-shadow: none !important; backdrop-filter: none !important; }
+  body *:not([style*="background"]) { background: transparent !important; }
+  .recharts-cartesian-axis-tick-value, .recharts-text { fill: #334155 !important; }
+  .recharts-cartesian-grid line { stroke: #e2e8f0 !important; }
+  [data-sonner-toaster] { display: none !important; }
+}
