@@ -76,6 +76,9 @@ def adjacency(num_nodes: int, edges: list[tuple[int, int]], center: int = 0) -> 
     return np.stack([a_root, a_close, a_far]).astype(np.float32)
 
 
+PREDICT_BATCH = 128
+
+
 class GraphConv(nn.Module):
     def __init__(self, cin: int, cout: int, k: int) -> None:
         super().__init__()
@@ -243,7 +246,9 @@ class STGCNClassifier:
         from .windows import mirror
 
         x = to_graph_input(np.stack([stgcn_input(w) for w in windows] + [stgcn_input(mirror(w)) for w in windows]))
-        p = F.softmax(self.model(torch.from_numpy(x).to(self.device)), dim=1).float().cpu().numpy()
+        # in chunks: evaluating a whole holdout set in one batch needs >1.6 GB of activations (8 GB GPUs run out)
+        p = np.concatenate([F.softmax(self.model(torch.from_numpy(x[i:i + PREDICT_BATCH]).to(self.device)), dim=1).float().cpu().numpy()
+                            for i in range(0, len(x), PREDICT_BATCH)])
         n = len(windows)
         return (p[:n] + p[n:]) / 2
 
