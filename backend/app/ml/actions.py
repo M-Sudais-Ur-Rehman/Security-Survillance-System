@@ -23,6 +23,9 @@ def _mid(a, b):
     return (a + b) / 2 if a is not None and b is not None else (a if a is not None else b)
 
 
+PUNCH_WRIST_SPEED = 3.0  # body-heights/s
+
+
 class ActionRecognizer:
     def __init__(self) -> None:
         # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists)]
@@ -41,13 +44,25 @@ class ActionRecognizer:
         dist = math.hypot(h[-1][1] - old[1], h[-1][2] - old[2])
         return dist / max(h[-1][3], 1.0) / dt
 
-    def wrist_speed(self, tid: int) -> float:
+    def wrist_speed(self, tid: int, back: int = 0) -> float:
+        """Fastest wrist speed relative to the body centre (body-heights/s) between samples -2-back and -1-back.
+
+        Whole-body motion is subtracted so a person walking or a camera panning does not look like a punch."""
         h = self.history[tid]
-        if len(h) < 2 or h[-1][5] is None or h[-2][5] is None:
+        if len(h) < 2 + back:
             return 0.0
-        dt = h[-1][0] - h[-2][0]
-        d = float(np.max(np.linalg.norm(h[-1][5] - h[-2][5], axis=1)))
-        return d / max(h[-1][3], 1.0) / max(dt, 1e-3)
+        cur, prev = h[-1 - back], h[-2 - back]
+        if cur[5] is None or prev[5] is None:
+            return 0.0
+        dt = max(cur[0] - prev[0], 1e-3)
+        body = np.array([cur[1] - prev[1], cur[2] - prev[2]])
+        d = float(np.max(np.linalg.norm((cur[5] - prev[5]) - body, axis=1)))
+        return d / max(cur[3], 1.0) / dt
+
+    def punching(self, tid: int) -> bool:
+        """Fast wrist motion in two consecutive intervals: one-frame keypoint jitter (small or blurred people)
+        no longer reads as a punch."""
+        return self.wrist_speed(tid) > PUNCH_WRIST_SPEED and self.wrist_speed(tid, 1) > PUNCH_WRIST_SPEED * 0.6
 
     def __call__(self, dets: list[Detection], now: float | None = None) -> None:
         now = now or time.time()
@@ -98,7 +113,7 @@ class ActionRecognizer:
             return "lying"
         if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
             return "hands_up"
-        if self.wrist_speed(d.track_id) > 3.0:
+        if self.punching(d.track_id):
             return "punching"
         if hip is not None and ank is not None and sh is not None:
             torso = np.linalg.norm(sh - hip)

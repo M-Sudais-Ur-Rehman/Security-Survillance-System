@@ -24,6 +24,8 @@ import numpy as np
 from .imu_signal import CHANNELS, LABELS, STATIC, TARGET_HZ, WINDOW, angle_deg, dominant_freq, gravity_vector
 
 log = logging.getLogger(__name__)
+CALIB_MAX_G = 2.2      # windows with impacts above this (|a| in g) never update the posture calibration
+CALIB_MAX_TILT = 30.0  # degrees: walking must be near the known upright direction to refine it
 
 
 def _soft(label_scores: dict[str, float]) -> np.ndarray:
@@ -39,6 +41,7 @@ class HeuristicHAR:
     def __init__(self) -> None:
         self.upright: np.ndarray | None = None  # gravity direction while walking (device axes)
         self.lateral: np.ndarray | None = None  # leg-swing (pitch) axis while walking (device axes)
+        self.walk_streak = 0  # consecutive walking windows (calibration only from sustained walking)
 
     def posture(self, g: np.ndarray) -> tuple[str, float]:
         """Posture from gravity direction.
@@ -68,6 +71,8 @@ class HeuristicHAR:
         std = float(np.std(svm))
         gmean = float(np.mean(gyr))
         g = gravity_vector(acc)
+        if not (1.2 <= dominant_freq(svm, TARGET_HZ)[0] <= 2.6 and std > 0.08):
+            self.walk_streak = 0
         if std < 0.06 and gmean < 0.4:
             label, _ = self.posture(g)
             return _soft({label: 0.9})
@@ -77,7 +82,14 @@ class HeuristicHAR:
                 return _soft({"jumping": 0.6, "running": 0.3})
             return _soft({"running": 0.85})
         if 1.2 <= f <= 2.6 and std > 0.08:
-            # walking upright: refine the "upright" reference for later posture estimates
+            # walking upright: refine the "upright" reference for later posture estimates. Only from
+            # clean, sustained walking: a fall or stumble also looks rhythmic for one window, and its
+            # rotation would corrupt the reference (lying was then reported as sitting).
+            self.walk_streak += 1
+            clean = float(np.max(svm)) < CALIB_MAX_G and self.walk_streak >= 2 and (
+                self.upright is None or angle_deg(g, self.upright) < CALIB_MAX_TILT)
+            if not clean:
+                return _soft({"walking": 0.85})
             self.upright = g if self.upright is None else _unit(0.9 * self.upright + 0.1 * g)
             gyr = x[3:6].T
             if float(np.mean(np.linalg.norm(gyr, axis=1))) > 0.2:
