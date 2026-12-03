@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Cctv, Grid2x2, Grid3x3, LayoutGrid, Square, Tag } from "lucide-react";
 import { toast } from "sonner";
-import { LabelSet, post } from "@/lib/api";
+import { isCamera, LabelSet, post } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
@@ -96,7 +96,8 @@ function Focus({ id }: { id: number }) {
 export default function LiveWallPage() {
   const [params, setParams] = useSearchParams();
   const focus = params.get("device");
-  const devices = useLive((s) => s.devices);
+  const allDevices = useLive((s) => s.devices);
+  const devices = useMemo(() => allDevices.filter(isCamera), [allDevices]);
   const online = useLive((s) => s.online);
   const [prefs, setPrefs] = usePrefs();
   const [showOffline, setShowOffline] = useState(false);
@@ -117,7 +118,7 @@ export default function LiveWallPage() {
   }
   return (
     <div className="p-4 lg:p-6">
-      <PageHeader title="Live Wall" subtitle={`${online.size} of ${devices.length} cameras streaming`} icon={<Cctv size={20} />}
+      <PageHeader title="Live Wall" subtitle={`${devices.filter((d) => online.has(d.id)).length} of ${devices.length} cameras streaming`} icon={<Cctv size={20} />}
         actions={<>
           <Switch checked={prefs.showBoxes} onChange={(v) => setPrefs({ showBoxes: v })} label="Boxes" />
           <Switch checked={prefs.showSkeleton} onChange={(v) => setPrefs({ showSkeleton: v })} label="Skeleton" />

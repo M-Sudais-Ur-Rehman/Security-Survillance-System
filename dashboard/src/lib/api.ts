@@ -7,7 +7,14 @@ export interface Device {
   id: number; name: string; token: string; last_seen: string | null;
   last_lat: number | null; last_lon: number | null; online: boolean;
   privacy_masks?: [number, number][][] | null; blur_faces?: "off" | "unknown" | "all" | null;
+  kind?: string; role?: string; source?: string | null; enabled?: boolean;
 }
+/** Devices that stream video. Wearables (role "wearable", or sensor-only kinds) never get a camera tile. */
+export const isCamera = (d: Pick<Device, "kind" | "role">) =>
+  d.role !== "wearable" && d.kind !== "esp32" && d.kind !== "simulator";
+/** Devices that can carry GPS/IMU: phones and wearables, not fixed IP/USB/file cameras or camera-only phones. */
+export const hasSensors = (d: Pick<Device, "kind" | "role">) =>
+  d.role !== "camera" && !["usb", "rtsp", "http", "file"].includes(d.kind ?? "phone");
 export interface EventFeedback { correct: boolean; label: string | null; by?: string | number; at?: string; sample_id?: number }
 export interface EventRow {
   id: number; ts: string; device_id: number | null; category: string; type: string; severity: Severity | string;

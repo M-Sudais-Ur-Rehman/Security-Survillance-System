@@ -21,7 +21,6 @@ Model size is just the file: yolo11n/s/m/l/x-pose (n = fastest, x = most accurat
 """
 from __future__ import annotations
 
-import contextlib
 import logging
 import shutil
 import threading
@@ -75,26 +74,38 @@ def _dml_available() -> bool:
         return False
 
 
-@contextlib.contextmanager
-def _force_ort_providers(providers: list[str]):
+_ort_patch_lock = threading.Lock()
+_ort_patched: dict[str, list[str]] = {}  # resolved model path -> providers to force
+
+
+def _force_ort_providers(model_path: str, providers: list[str]) -> None:
     """Ultralytics' ONNX backend only knows CUDA/CoreML/CPU providers, so on an AMD/Intel GPU it
-    silently runs on the CPU. While the model's session is created (first predict), swap a plain
-    CPU provider list for `providers` (e.g. DirectML first). Outputs still come back as numpy
-    arrays, so the rest of ultralytics (NMS, keypoints, tracker) is unchanged."""
+    silently runs on the CPU. Make every ONNX Runtime session created for `model_path` use `providers`
+    (e.g. DirectML first) when ultralytics asks for the CPU. Outputs still come back as numpy arrays,
+    so the rest of ultralytics (NMS, keypoints, tracker) is unchanged.
+
+    The patch is permanent and limited to this model file on purpose: ultralytics builds a *new*
+    session when model.track() first runs (after the warm-up predict). A patch that only lasted for
+    the warm-up was gone by then, so the live tracker ran on the CPU (334 ms/frame for yolo11l on an
+    RX 6600 instead of ~40 ms). Other sessions (faces, wearable model) are not touched."""
     import onnxruntime as ort
-    original = ort.InferenceSession.__init__
 
-    def patched(self, path_or_bytes, sess_options=None, providers_arg=None, *args, **kwargs):
-        provs = kwargs.pop("providers", providers_arg)
-        if provs in (None, ["CPUExecutionProvider"]):
-            provs = providers
-        original(self, path_or_bytes, sess_options, provs, *args, **kwargs)
+    with _ort_patch_lock:
+        _ort_patched[str(Path(model_path).resolve()).lower()] = providers
+        if getattr(ort.InferenceSession.__init__, "_pose_patch", False):
+            return
+        original = ort.InferenceSession.__init__
 
-    ort.InferenceSession.__init__ = patched
-    try:
-        yield
-    finally:
-        ort.InferenceSession.__init__ = original
+        def patched(self, path_or_bytes, sess_options=None, providers_arg=None, *args, **kwargs):
+            provs = kwargs.pop("providers", providers_arg)
+            if isinstance(path_or_bytes, (str, Path)) and provs in (None, ["CPUExecutionProvider"]):
+                forced = _ort_patched.get(str(Path(path_or_bytes).resolve()).lower())
+                if forced:
+                    provs = forced
+            original(self, path_or_bytes, sess_options, provs, *args, **kwargs)
+
+        patched._pose_patch = True
+        ort.InferenceSession.__init__ = patched
 
 
 def resolve_weights() -> str:
@@ -202,7 +213,7 @@ class PoseTracker:
             self.model = YOLO(weights, task="pose")
             self.runtime = "torch" if weights.endswith(".pt") else Path(weights).suffix.lstrip(".") or "openvino"
             if weights.endswith(".onnx"):
-                self._warmup_onnx()
+                self._warmup_onnx(weights)
             self.tracker_path = tracker_config(settings.process_fps, reid=weights.endswith(".pt"))
             _last_runtime["runtime"] = self.runtime
             log.info("Pose model %s (%s), tracker %s", weights, self.runtime, self.tracker_path)
@@ -226,13 +237,13 @@ class PoseTracker:
         except Exception:
             log.exception("could not load ONNX pose model %s", weights)
 
-    def _warmup_onnx(self) -> None:
+    def _warmup_onnx(self, weights: str) -> None:
         """Create the ONNX Runtime session now, with the best GPU provider (DirectML / CUDA)."""
         from .learning.devices import onnx_providers
         providers = onnx_providers(device_pref())
         dummy = np.zeros((settings.pose_imgsz, settings.pose_imgsz, 3), np.uint8)
-        with _force_ort_providers(providers):
-            self.model.predict(dummy, imgsz=settings.pose_imgsz, verbose=False)
+        _force_ort_providers(weights, providers)
+        self.model.predict(dummy, imgsz=settings.pose_imgsz, verbose=False)
         try:
             used = self.model.predictor.model.backend.session.get_providers()
         except AttributeError:
