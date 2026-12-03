@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, BatteryMedium, Compass, Footprints, Gauge, Route as RouteIcon, Ruler, Smartphone, Tag, Timer, UserRound } from "lucide-react";
-import { api, ApiError, parseTs, patch, Person, post, TrackPoint } from "@/lib/api";
+import { api, ApiError, hasSensors, parseTs, patch, Person, post, TrackPoint } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi, useInterval } from "@/lib/hooks";
 import { ImuPoint, useLive, useLiveStore } from "@/lib/live";
@@ -215,11 +215,13 @@ function DevicePanel({ id }: { id: number }) {
 }
 
 export default function SensorsPage() {
-  const devices = useLive((s) => s.devices);
+  const allDevices = useLive((s) => s.devices);
+  const devices = useMemo(() => allDevices.filter(hasSensors), [allDevices]);
   const online = useLive((s) => s.online);
   const imu = useLive((s) => s.imu);
   const [params, setParams] = useSearchParams();
-  const sel = Number(params.get("device")) || devices.find((d) => online.has(d.id))?.id || devices[0]?.id;
+  const asked = Number(params.get("device"));
+  const sel = devices.some((d) => d.id === asked) ? asked : devices.find((d) => online.has(d.id))?.id ?? devices[0]?.id;
 
   return (
     <div className="p-4 lg:p-6">

@@ -24,7 +24,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -53,6 +55,25 @@ from .fusion import fusion
 from .hub import hub
 from .recorder import DeviceRecorder
 from .wearable import SensorNode
+
+# DirectML (AMD/Intel on Windows) crashes the process (access violation / DmlFusedNode errors) when
+# several threads create or run ONNX Runtime / torch-directml sessions at the same time. On DirectML
+# all model work is therefore serialised; CUDA and CPU keep running cameras in parallel.
+_dml_lock = threading.Lock()
+
+
+def _dml_active() -> bool:
+    if settings.inference_device.lower().startswith(("cpu", "cuda", "mps")):
+        return False
+    try:
+        import onnxruntime as ort
+        return "DmlExecutionProvider" in ort.get_available_providers()
+    except Exception:
+        return False
+
+
+def gpu_serial():
+    return _dml_lock if _dml_active() else contextlib.nullcontext()
 
 fusion_mod.MAX_CAMERA_DISTANCE_M = settings.fusion_max_camera_distance_m
 
@@ -133,6 +154,10 @@ class DevicePipeline:
 
     # ---------- ML (lazy) ----------
     def _init_ml(self) -> None:
+        with gpu_serial():
+            self._init_ml_locked()
+
+    def _init_ml_locked(self) -> None:
         from ..ml.anomaly import AnomalyDetector
         from ..ml.face_stage import FaceStage
         from ..ml.learning.live import LearnedActionRecognizer, LearnedInteractionDetector
@@ -320,6 +345,10 @@ class DevicePipeline:
             self.stats.height, self.stats.width = img.shape[:2]
 
     def _analyze(self, item: FrameItem) -> tuple[list[Detection], list[DetectedEvent], tuple[int, int]]:
+        with gpu_serial():
+            return self._analyze_locked(item)
+
+    def _analyze_locked(self, item: FrameItem) -> tuple[list[Detection], list[DetectedEvent], tuple[int, int]]:
         img = item.img if item.img is not None else _decode(item.jpeg)
         if img is None:
             raise ValueError("undecodable JPEG")
@@ -412,6 +441,8 @@ class DevicePipeline:
         while True:
             await asyncio.sleep(1.0)
             tick += 1
+            if self.source is None and getattr(self.sensors, "role", "both") == "wearable":
+                continue  # a wearable sends no video: no camera health (it would always read "stalled")
             snap = self.stats.snapshot()
             snap["timings_ms"] = {k: round(v) for k, v in self.timings.items()}
             snap["name"] = self.name

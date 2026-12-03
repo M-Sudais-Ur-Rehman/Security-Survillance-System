@@ -4,7 +4,7 @@ import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis
 import { Activity, ArrowRight, BellRing, Cctv, Film, Radio, Rocket, ScanFace, Users, X } from "lucide-react";
 import { isAdmin, useAuth } from "@/lib/auth";
 import { useSetupSteps } from "@/lib/setup";
-import { EventRow, parseTs, Recording, Person } from "@/lib/api";
+import { EventRow, isCamera, parseTs, Recording, Person } from "@/lib/api";
 import { useApi, useTick } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
 import { cn, deviceColor, sevStyle, titleCase } from "@/lib/utils";
@@ -46,7 +46,7 @@ export default function OverviewPage() {
   const openAlerts = alerts.filter((e) => !e.acknowledged_at);
   const critical = openAlerts.filter((e) => e.severity === "critical" || e.severity === "high");
   const peopleNow = Object.entries(frameStats).filter(([id]) => online.has(+id)).reduce((n, [, s]) => n + s.people, 0);
-  const liveDevices = devices.filter((d) => online.has(d.id));
+  const liveDevices = devices.filter((d) => online.has(d.id) && isCamera(d));
   const name = (id: number | null) => devices.find((d) => d.id === id)?.name ?? `Device ${id}`;
 
   const hourly = useMemo(() => {

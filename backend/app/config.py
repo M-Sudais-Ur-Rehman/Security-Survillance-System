@@ -1,5 +1,10 @@
 """Application settings, loaded from environment variables / backend/.env."""
+import os
 from pathlib import Path
+
+# Ultralytics would pip-install the CPU "onnxruntime" wheel on export/inference, which shadows
+# onnxruntime-directml / onnxruntime-gpu and silently moves pose inference to the CPU.
+os.environ.setdefault("YOLO_AUTOINSTALL", "false")
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
