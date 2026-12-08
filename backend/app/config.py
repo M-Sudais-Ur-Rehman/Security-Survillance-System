@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     # Persistent identities + duplicate detection (app/ml/reid.py, app/api/identities.py)
     identity_retention_days: float = 30.0        # identities are re-matched (by face) for this long
     identity_automerge_threshold: float = 0.60   # two ids whose face signatures agree this well are merged
-    identity_duplicate_threshold: float = 0.42   # ... this well: flagged as a possible duplicate for review
+    identity_duplicate_threshold: float = 0.45   # ... this well: flagged for review (LFW: 0.42 gave 3/6 wrong flags)
     identity_enroll_duplicate_threshold: float = 0.45  # enrolment refused (unless forced) above this similarity
     identity_overlap_m: float = 40.0             # cameras closer than this may see the same person at once
     identity_max_speed_mps: float = 8.0          # faster "travel" between two cameras = impossible_travel

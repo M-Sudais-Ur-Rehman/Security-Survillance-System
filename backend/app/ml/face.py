@@ -172,10 +172,12 @@ class ArcFaceBackend:
 
     def embed(self, img: np.ndarray, face: FaceObs, aligned: np.ndarray | None = None) -> np.ndarray:
         crop = aligned if aligned is not None else self.aligned(img, face)
-        batch = np.stack([crop, cv2.flip(crop, 1)])  # flip-augmented embedding: more robust
-        blob = cv2.dnn.blobFromImages(batch, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
-        feats = self.rec.run(None, {self.rec_in: blob})[0]
-        feat = feats.sum(axis=0).astype(np.float32)
+        # flip-augmented embedding (more robust). One image per run: DirectML (AMD RX 6600) fails on
+        # this model with a batch of 2 ("BatchNormalization ... The parameter is incorrect").
+        feat = np.zeros(self.dim, np.float32)
+        for im in (crop, cv2.flip(crop, 1)):
+            blob = cv2.dnn.blobFromImage(im, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
+            feat += self.rec.run(None, {self.rec_in: blob})[0][0].astype(np.float32)
         return feat / (np.linalg.norm(feat) + 1e-9)
 
 
