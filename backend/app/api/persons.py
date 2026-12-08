@@ -42,6 +42,35 @@ def reload_gallery() -> int:
     return len(rec.gallery_ids)
 
 
+def duplicate_matches(embs: list[np.ndarray], exclude: int | None = None,
+                      threshold: float | None = None) -> list[dict]:
+    """Enrolled people whose faces look like these embeddings (duplicate enrolment check)."""
+    rec = get_face_recognizer()
+    thr = settings.identity_enroll_duplicate_threshold if threshold is None else threshold
+    best: dict[int, dict] = {}
+    for e in embs:
+        e = e / (np.linalg.norm(e) + 1e-9)
+        for pid, name, sim in rec.match(e):
+            if pid == exclude or sim < thr:
+                continue
+            if pid not in best or sim > best[pid]["similarity"]:
+                best[pid] = {"person_id": pid, "name": name, "similarity": round(float(sim), 3)}
+    return sorted(best.values(), key=lambda m: -m["similarity"])
+
+
+def consistency_problem(embs: list[np.ndarray]) -> str | None:
+    """Photos of one enrolment should show one person: a pair far below the match threshold means
+    someone else is in the set (a classic cause of false matches later)."""
+    if len(embs) < 2:
+        return None
+    m = np.stack([e / (np.linalg.norm(e) + 1e-9) for e in embs])
+    sim = m @ m.T
+    worst = float(sim[np.triu_indices(len(embs), 1)].min())
+    if worst < 0.2:
+        return f"the photos seem to show different people (lowest similarity {worst:.2f})"
+    return None
+
+
 def _out(p: Person) -> PersonOut:
     out = PersonOut.model_validate(p)
     out.face_count = len(p.faces)
@@ -55,16 +84,19 @@ def list_persons(db: Session = Depends(get_db), _: User = Depends(get_current_us
 
 @router.post("", response_model=PersonOut)
 async def enroll(name: str = Form(...), category: str = Form("watchlist"), notes: str = Form(""),
-                 photos: list[UploadFile] = File(...),
+                 photos: list[UploadFile] = File(...), force: bool = Form(False),
                  db: Session = Depends(get_db), _: User = Depends(require_role("operator"))):
-    """Create a person from 1..N face photos (3-5 photos from different angles works best)."""
+    """Create a person from 1..N face photos (3-5 photos from different angles works best).
+
+    Duplicate detection: refused with 409 if the face already belongs to an enrolled person or if the
+    photos show different people, unless force=true."""
     rec = get_face_recognizer()
     if not rec.available:
         raise HTTPException(503, "Face models not installed. Run scripts/download_models.py")
     person = Person(name=name, category=category, notes=notes)
     db.add(person)
     db.flush()
-    problems = []
+    problems, good = [], []
     for photo in photos:
         data = await photo.read()
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
@@ -75,17 +107,48 @@ async def enroll(name: str = Form(...), category: str = Form("watchlist"), notes
         if emb is None:
             problems.append(f"{photo.filename}: {status}")
             continue
+        good.append((data, emb))
+    if not good:
+        db.rollback()
+        raise HTTPException(400, "No usable face in the uploaded photos: " + "; ".join(problems))
+    if not force:
+        dups = duplicate_matches([e for _, e in good])
+        mixed = consistency_problem([e for _, e in good])
+        if dups or mixed:
+            db.rollback()
+            raise HTTPException(409, {"message": "Possible duplicate enrolment" if dups else mixed,
+                                      "duplicates": dups, "consistency": mixed})
+    for data, emb in good:
         path = settings.faces_dir / f"{person.id}_{uuid.uuid4().hex[:8]}.jpg"
         path.write_bytes(data)
         db.add(FaceEmbedding(person_id=person.id, embedding=emb.astype(np.float32).tobytes(), image_path=str(path),
                              model=rec.model_name))
     db.flush()
-    if not person.faces:
-        db.rollback()
-        raise HTTPException(400, "No usable face in the uploaded photos: " + "; ".join(problems))
     db.commit()
     reload_gallery()
     return _out(person)
+
+
+@router.get("/duplicates")
+def enrolment_duplicates(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """Pairs of enrolled people whose faces match each other (the same person enrolled twice, or a
+    bad photo in one of them). Compares every stored face of every person."""
+    rec = get_face_recognizer()
+    if not len(rec.gallery_ids):
+        return []
+    thr = settings.identity_enroll_duplicate_threshold
+    sims = rec.gallery @ rec.gallery.T
+    best: dict[tuple[int, int], float] = {}
+    ids = [pid for pid, _ in rec.gallery_ids]
+    names = {pid: name for pid, name in rec.gallery_ids}
+    for i, j in zip(*np.where(np.triu(sims >= thr, 1))):
+        a, b = ids[i], ids[j]
+        if a == b:
+            continue
+        k = (min(a, b), max(a, b))
+        best[k] = max(best.get(k, 0.0), float(sims[i, j]))
+    return [{"person_a": a, "name_a": names[a], "person_b": b, "name_b": names[b], "similarity": round(s, 3)}
+            for (a, b), s in sorted(best.items(), key=lambda kv: -kv[1])]
 
 
 @router.get("/{person_id}/photo")
@@ -102,5 +165,11 @@ def delete_person(person_id: int, db: Session = Depends(get_db), _: User = Depen
     if p:
         db.delete(p)
         db.commit()
+        from ..ml.reid import get_reid
+        reid = get_reid()
+        with reid.lock:
+            for g in reid.ids.values():
+                if g.person_id == person_id:
+                    g.person_id, g.person_name, g.dirty = None, None, True
     reload_gallery()
     return {"ok": True}

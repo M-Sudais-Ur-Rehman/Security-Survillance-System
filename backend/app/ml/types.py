@@ -24,6 +24,7 @@ class Detection:
     face_quality: float | None = None
     face_embedding: np.ndarray | None = None  # ArcFace embedding of this frame's face (not sent to clients)
     global_id: str | None = None              # cross-camera identity, e.g. "G12" (app/ml/reid.py)
+    identity_name: str | None = None          # operator label of that identity (not face-enrolled)
     wearable_id: int | None = None  # set by the fusion engine when a wearable is linked to this track
     wearer_name: str | None = None
 
@@ -50,6 +51,8 @@ class Detection:
             "source": self.source,
             "global_id": self.global_id,
         }
+        if self.identity_name:
+            msg["identity_name"] = self.identity_name
         if self.face_score is not None:
             msg["face_score"] = round(self.face_score, 3)
         if self.face_bbox is not None:

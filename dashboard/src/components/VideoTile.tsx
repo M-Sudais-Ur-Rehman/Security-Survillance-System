@@ -55,7 +55,7 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
       }
       const ext = d as typeof d & { wearer_name?: string };
       const conf = d.action_conf != null ? ` ${Math.round(d.action_conf * 100)}%` : "";
-      const label = `#${d.track_id}${d.global_id ? " " + d.global_id : ""}  ${titleCase(faceOnly ? "face" : d.action || "person")}${conf}${d.person_name ? "  ·  " + d.person_name : ""}${ext.wearer_name ? "  ⌚ " + ext.wearer_name : ""}`;
+      const label = `#${d.track_id}${d.global_id ? " " + d.global_id : ""}  ${titleCase(faceOnly ? "face" : d.action || "person")}${conf}${d.person_name ? "  ·  " + d.person_name : d.identity_name ? "  ·  " + d.identity_name : ""}${ext.wearer_name ? "  ⌚ " + ext.wearer_name : ""}`;
       const h = 18 * scale, w = ctx.measureText(label).width + 10 * scale;
       let ly = y1 - h - 2 < 0 ? y1 + 2 : y1 - h - 2;
       // people standing close together: stack labels instead of drawing them over each other
