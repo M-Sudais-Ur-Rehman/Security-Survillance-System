@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo } from "react";
 import L from "leaflet";
-import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { Circle, CircleMarker, ImageOverlay, MapContainer, Marker, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap } from "react-leaflet";
 import { Device, EventRow, Geofence, parseTs } from "@/lib/api";
 import { GpsPoint } from "@/lib/live";
 import { usePrefs } from "@/lib/prefs";
@@ -65,6 +65,7 @@ export default function MapView({
   return (
     <MapContainer center={center} zoom={firstEvent && !fitPts.length ? 18 : 16} className={className} style={{ height: "100%", width: "100%" }} zoomControl>
       <TileLayer key={prefs.mapTiles} url={tile.url} attribution={tile.attr} maxZoom={20} />
+      {(window as any).__demoBase && <ImageOverlay url={(window as any).__demoBase.url} bounds={(window as any).__demoBase.bounds} />}
       {fit && <FitTo points={fitPts} />}
       {fences.map((f) => {
         const color = f.mode === "inside" ? "#ef4444" : "#fbbf24";

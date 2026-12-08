@@ -126,7 +126,7 @@ export default function PeoplePage() {
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">Sightings</div>
             <div className="space-y-0.5">
               {sightings.length === 0 && <div className="text-sm text-slate-500">Not seen by any camera yet.</div>}
-              {sightings.map((e) => <EventItem key={e.id} e={e} deviceName={devices.find((d) => d.id === e.device_id)?.name} onClick={() => (window.location.href = `/alerts?event=${e.id}`)} />)}
+              {sightings.map((e) => <EventItem key={e.id} e={e} deviceName={devices.find((d) => d.id === e.device_id)?.name} onClick={() => (window.location.hash = `/alerts?event=${e.id}`)} />)}
             </div>
           </div>
         )}

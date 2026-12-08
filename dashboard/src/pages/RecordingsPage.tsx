@@ -101,7 +101,7 @@ export default function RecordingsPage() {
               <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Events in this clip</div>
               <div className={cn("max-h-80 space-y-0.5 overflow-y-auto")}>
                 {linked.length === 0 && <div className="text-sm text-slate-500">No events recorded in this window.</div>}
-                {linked.map((e) => <EventItem key={e.id} e={e} compact deviceName={name(playing.device_id)} onClick={() => (window.location.href = `/alerts?event=${e.id}`)} />)}
+                {linked.map((e) => <EventItem key={e.id} e={e} compact deviceName={name(playing.device_id)} onClick={() => (window.location.hash = `/alerts?event=${e.id}`)} />)}
               </div>
               <div className="mt-4 space-y-1 text-xs text-slate-500">
                 <div>Trigger: {titleCase(playing.trigger)}</div><div>Duration: {fmtDur(dur(playing))}</div><div>Frames: {playing.frames}</div>

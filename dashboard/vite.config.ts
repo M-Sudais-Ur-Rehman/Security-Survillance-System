@@ -7,6 +7,7 @@ import { fileURLToPath, URL } from "node:url";
 const backend = process.env.VITE_BACKEND || "https://localhost:8000";
 
 export default defineConfig({
+  base: "./",
   plugins: [react()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: {

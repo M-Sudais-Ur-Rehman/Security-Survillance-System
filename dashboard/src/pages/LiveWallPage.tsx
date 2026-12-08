@@ -85,7 +85,7 @@ function Focus({ id }: { id: number }) {
           <CardHeader title="Recent events" subtitle={d.name} />
           <div className="max-h-80 space-y-0.5 overflow-y-auto p-2">
             {evs.length === 0 && <div className="py-6 text-center text-sm text-slate-500">Nothing yet this session.</div>}
-            {evs.map((e) => <EventItem key={e.id} e={e} compact deviceName={d.name} onClick={() => (window.location.href = `/alerts?event=${e.id}`)} />)}
+            {evs.map((e) => <EventItem key={e.id} e={e} compact deviceName={d.name} onClick={() => (window.location.hash = `/alerts?event=${e.id}`)} />)}
           </div>
         </Card>
       </div>

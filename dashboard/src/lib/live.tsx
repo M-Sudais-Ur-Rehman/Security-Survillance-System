@@ -128,7 +128,7 @@ class LiveStore {
     const body = `${dev} · ${titleCase(e.category)}${e.rule ? ` · rule "${e.rule}"` : ""}`;
     if (rank >= (SEV_RANK[prefs.toastMinSeverity] ?? 1)) {
       const fn = rank >= 3 ? toast.error : rank >= 2 ? toast.warning : toast.info;
-      fn(title, { description: body, duration: rank >= 3 ? 12000 : 6000, action: { label: "View", onClick: () => { window.location.href = `/alerts?event=${e.id}`; } } });
+      fn(title, { description: body, duration: rank >= 3 ? 12000 : 6000, action: { label: "View", onClick: () => { window.location.hash = `/alerts?event=${e.id}`; } } });
     }
     if (prefs.sound && rank >= (SEV_RANK[prefs.soundMinSeverity] ?? 2)) playAlert(e.severity);
     if (prefs.desktopNotifications && document.hidden && "Notification" in window && Notification.permission === "granted") {

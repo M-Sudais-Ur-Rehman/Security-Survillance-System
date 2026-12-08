@@ -60,7 +60,7 @@ export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...opts, headers });
   if (res.status === 401 && !path.endsWith("/login")) {
     localStorage.removeItem("token");
-    window.location.href = "/login";
+    window.location.hash = "/login";
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -77,7 +77,7 @@ export const patch = <T>(path: string, body: unknown) => api<T>(path, { method: 
 export const del = <T = { ok: boolean }>(path: string) => api<T>(path, { method: "DELETE" });
 
 /** URL usable in <img>/<video> src (they can't send headers). */
-export const authUrl = (path: string) => `${path}${path.includes("?") ? "&" : "?"}token=${getToken()}`;
+export const authUrl = (path: string): string => (window as any).__demoAuthUrl?.(path) ?? `${path}${path.includes("?") ? "&" : "?"}token=${getToken()}`;
 
 /** SQLite returns naive UTC timestamps; make sure they're parsed as UTC. */
 export const parseTs = (s: string) => new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : s + "Z");
