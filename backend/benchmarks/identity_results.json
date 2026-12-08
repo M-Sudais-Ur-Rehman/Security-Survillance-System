@@ -1,0 +1,30 @@
+{
+  "date": "2026-12-09 01:02",
+  "machine": "research PC, AMD RX 6600, onnxruntime-directml 1.24.4",
+  "face_model": "arcface_buffalo_l",
+  "live_match_threshold": 0.4,
+  "reid_face_threshold": 0.45,
+  "automerge_threshold": 0.6,
+  "duplicate_threshold": 0.42,
+  "verification": {
+    "protocol": "LFW 6000 pairs, 10-fold",
+    "accuracy_mean": 0.9947,
+    "accuracy_std": 0.0031,
+    "fold_thresholds": [0.24, 0.24, 0.24, 0.24, 0.24, 0.225, 0.24, 0.24, 0.24, 0.24],
+    "pairs_without_face": 43,
+    "accuracy_at_live_threshold": {"threshold": 0.4, "accuracy": 0.9912},
+    "accuracy_at_reid_threshold": {"threshold": 0.45, "accuracy": 0.9857},
+    "tar_at_far_0.1pct": {"threshold": 0.212, "tar": 0.9897},
+    "genuine_similarity_p5": 0.503,
+    "impostor_similarity_p99": 0.142
+  },
+  "assignment": {
+    "people": 608,
+    "sightings": 3221,
+    "cameras": 6,
+    "photos_per_sighting": 2,
+    "before_duplicate_scan": {"identification_accuracy": 0.9988, "bcubed_precision": 1.0, "bcubed_recall": 0.9977, "bcubed_f1": 0.9989, "ids_per_person": 1.007, "ids_holding_two_people": 0},
+    "after_duplicate_scan": {"identification_accuracy": 0.9991, "bcubed_precision": 1.0, "bcubed_recall": 0.9983, "bcubed_f1": 0.9991, "ids_per_person": 1.005, "ids_holding_two_people": 0},
+    "duplicate_detection": {"auto_merges": 1, "auto_merges_correct": 1, "flagged_for_review": 6, "flags_correct": 3}
+  }
+}

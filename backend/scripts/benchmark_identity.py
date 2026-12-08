@@ -243,7 +243,9 @@ def assignment(images: Path, emb: dict[str, np.ndarray], limit_people: int | Non
     return {"people": len(people), "sightings": len(sightings), "cameras": cameras,
             "photos_per_sighting": 2, "before_duplicate_scan": before, "after_duplicate_scan": after,
             "duplicate_detection": {"auto_merges": len(merges), "auto_merges_correct": sum(map(good, merges)),
-                                    "flagged_for_review": len(flags), "flags_correct": sum(map(good, flags))}}
+                                    "flagged_for_review": len(flags), "flags_correct": sum(map(good, flags)),
+                                    "flag_scores": sorted([(c["score"], bool(good(c))) for c in flags], reverse=True),
+                                    "merge_scores": sorted([(c["score"], bool(good(c))) for c in merges], reverse=True)}}
 
 
 def main() -> None:
