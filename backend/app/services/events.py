@@ -43,6 +43,13 @@ DEFAULT_ALERTS = {
     ("gps", "speeding"): "medium",
     ("anomaly", "camera_moved"): "high",
     ("imu", "wearable_signal_lost"): "medium",
+    # person identification / duplicate-id detection (app/ml/reid.py, app/services/identities.py)
+    ("identity", "identity_clash"): "high",
+    ("identity", "simultaneous_sighting"): "high",
+    ("identity", "impossible_travel"): "high",
+    ("identity", "wearable_mismatch"): "high",
+    ("identity", "wearer_conflict"): "medium",
+    ("identity", "device_clone"): "high",
 }
 # Events that must never be swallowed by the de-duplication cooldown
 NO_COOLDOWN = {("imu", "sos")}

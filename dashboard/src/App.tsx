@@ -14,6 +14,7 @@ const SensorsPage = lazy(() => import("./pages/SensorsPage"));
 const AlertsPage = lazy(() => import("./pages/AlertsPage"));
 const RecordingsPage = lazy(() => import("./pages/RecordingsPage"));
 const PeoplePage = lazy(() => import("./pages/PeoplePage"));
+const IdentitiesPage = lazy(() => import("./pages/IdentitiesPage"));
 const RulesPage = lazy(() => import("./pages/RulesPage"));
 const DevicesPage = lazy(() => import("./pages/DevicesPage"));
 const TrainingPage = lazy(() => import("./pages/TrainingPage"));
@@ -56,6 +57,7 @@ export default function App() {
             <Route path="/alerts" element={<AlertsPage />} />
             <Route path="/recordings" element={<RecordingsPage />} />
             <Route path="/people" element={<PeoplePage />} />
+            <Route path="/identities" element={<IdentitiesPage />} />
             <Route path="/persons" element={<Navigate to="/people" replace />} />
             <Route path="/rules" element={<RulesPage />} />
             <Route path="/devices" element={<DevicesPage />} />

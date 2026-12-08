@@ -51,7 +51,15 @@ class Settings(BaseSettings):
     reid_enabled: bool = True
     reid_face_threshold: float = 0.45   # track-averaged ArcFace similarity to link two sightings
     reid_body_threshold: float = 0.70   # only used if models/reid.onnx (person re-ID network) exists
-    reid_window_minutes: float = 30.0
+    reid_window_minutes: float = 30.0   # live tracks bind to an identity seen within this window first
+    # Persistent identities + duplicate detection (app/ml/reid.py, app/api/identities.py)
+    identity_retention_days: float = 30.0        # identities are re-matched (by face) for this long
+    identity_automerge_threshold: float = 0.60   # two ids whose face signatures agree this well are merged
+    identity_duplicate_threshold: float = 0.42   # ... this well: flagged as a possible duplicate for review
+    identity_enroll_duplicate_threshold: float = 0.45  # enrolment refused (unless forced) above this similarity
+    identity_overlap_m: float = 40.0             # cameras closer than this may see the same person at once
+    identity_max_speed_mps: float = 8.0          # faster "travel" between two cameras = impossible_travel
+    identity_flag_unknown_positions: bool = True # simultaneous sightings on cameras with no GPS position: low-severity event
 
     # Camera ingest
     tamper_detection: bool = True      # covered / defocused / moved camera alerts

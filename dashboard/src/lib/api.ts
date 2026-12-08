@@ -48,7 +48,7 @@ export interface TrainingStatus { state: "idle" | "running"; step?: string; last
 
 export const getToken = () => localStorage.getItem("token");
 
-export class ApiError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+export class ApiError extends Error { constructor(public status: number, msg: string, public body?: unknown) { super(msg); } }
 
 export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const headers = new Headers(opts.headers);
@@ -64,8 +64,10 @@ export async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const detail = typeof body.detail === "string" ? body.detail : Array.isArray(body.detail) ? body.detail.map((d: { msg: string }) => d.msg).join(", ") : res.statusText;
-    throw new ApiError(res.status, detail || `HTTP ${res.status}`);
+    const detail = typeof body.detail === "string" ? body.detail
+      : Array.isArray(body.detail) ? body.detail.map((d: { msg: string }) => d.msg).join(", ")
+      : body.detail && typeof body.detail.message === "string" ? body.detail.message : res.statusText;
+    throw new ApiError(res.status, detail || `HTTP ${res.status}`, body.detail);
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -117,3 +119,28 @@ export const fmtDuration = (sec: number | null | undefined) => {
   if (sec < 3600) return `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
   return `${Math.floor(sec / 3600)}h ${Math.round((sec % 3600) / 60)}m`;
 };
+
+// ---- person identities + duplicate detection ----
+export interface IdentitySighting { id: number; device_id: number | null; device_name: string; first: number; last: number; seconds: number; via: string; has_face: boolean; thumb: boolean }
+export interface Identity {
+  id: number; global_id: string; name: string | null; display_name: string | null; person_id: number | null; person_name: string | null;
+  notes: string; first_seen: number; last_seen: number; face_obs: number; has_face: boolean; has_body: boolean;
+  devices: number[]; wearable_ids: number[]; status: string; merged_into: number | null; thumb: boolean;
+  active_on: number[]; sighting_count: number | null; sightings: IdentitySighting[]; open_conflicts?: number;
+}
+export interface IdentityConflictRow {
+  id: number; created_at: string; kind: string; status: string; severity: string; score: number | null; data: Record<string, unknown>;
+  identity_a: { id: number; global_id: string; display_name: string | null; thumb: boolean; last_seen: number; merged: boolean } | null;
+  identity_b: IdentityConflictRow["identity_a"];
+  person_a: { id: number; name: string | null } | null; person_b: { id: number; name: string | null } | null;
+  device_a: { id: number; name: string | null } | null; device_b: { id: number; name: string | null } | null;
+}
+export interface IdentityDetail extends Identity {
+  wearables: { id: number; name: string; assigned: boolean; lat: number | null; lon: number | null; battery: number | null; last_seen: string | null }[];
+  conflicts: { id: number; kind: string; status: string; severity: string; created_at: string; other: number | null; data: Record<string, unknown> }[];
+  distinct_from: number[];
+}
+export interface IdentityStats { identities: number; seen_24h: number; seen_1h: number; named: number; enrolled: number; with_face: number; on_camera_now: number; open_conflicts: number; conflicts_by_kind: Record<string, number> }
+export interface DuplicateMatch { person_id: number; name: string; similarity: number }
+export const epochAgo = (t: number) => timeAgo(new Date(t * 1000));
+export const fmtEpoch = (t: number) => new Date(t * 1000).toLocaleString();

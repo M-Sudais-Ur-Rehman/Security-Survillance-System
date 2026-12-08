@@ -196,3 +196,64 @@ class ActionSample(Base):
     device_id: Mapped[int | None] = mapped_column(ForeignKey("devices.id"), nullable=True)
     event_id: Mapped[int | None] = mapped_column(ForeignKey("events.id"), nullable=True)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class Identity(Base):
+    """A persistent person identity ("G42"): every person the cameras see gets one, consistent across
+    cameras and over time (app/ml/reid.py). Operators can name it, enrol it for face recognition,
+    merge duplicates and split wrong links. Merged identities keep their row (status="merged",
+    merged_into) so old events that mention them still resolve."""
+    __tablename__ = "identities"
+    id: Mapped[int] = mapped_column(primary_key=True)  # the number in "G42"
+    name: Mapped[str | None] = mapped_column(String(64), nullable=True)  # operator label (no enrolment needed)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    person_id: Mapped[int | None] = mapped_column(ForeignKey("persons.id", ondelete="SET NULL"), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(8), default="active", index=True)  # active | merged
+    merged_into: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    first_seen: Mapped[float] = mapped_column(Float, default=0.0)
+    last_seen: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+    face_sig: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # float32 mean face embedding
+    body_sig: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    face_obs: Mapped[int] = mapped_column(Integer, default=0)
+    best_face_quality: Mapped[float] = mapped_column(Float, default=0.0)
+    thumb_path: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    devices: Mapped[list] = mapped_column(JSON, default=list)        # camera ids it was seen on
+    wearable_ids: Mapped[list] = mapped_column(JSON, default=list)   # wearables fused with it
+    cannot_link: Mapped[list] = mapped_column(JSON, default=list)    # ids an operator said are different people
+
+
+class IdentitySighting(Base):
+    """One continuous appearance of an identity on one camera (the person's journey)."""
+    __tablename__ = "identity_sightings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    identity_id: Mapped[int] = mapped_column(Integer, index=True)
+    device_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    device_name: Mapped[str] = mapped_column(String(64), default="")
+    first: Mapped[float] = mapped_column(Float, index=True)
+    last: Mapped[float] = mapped_column(Float)
+    via: Mapped[str] = mapped_column(String(16), default="new")  # new | face | body | identity | split | merge
+    face_sig: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # mean face embedding of this sighting
+    thumb_path: Mapped[str | None] = mapped_column(String(256), nullable=True)
+
+
+class IdentityConflict(Base):
+    """Duplicate / inconsistent identity assignment for operator review: the same person under two ids,
+    the same identity in two far-apart places at once, a duplicate enrolment, a cloned device ..."""
+    __tablename__ = "identity_conflicts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    # duplicate_id | auto_merged | simultaneous | impossible_travel | identity_clash | duplicate_enrollment
+    # | device_clone | wearer_conflict
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="open", index=True)  # open | merged | distinct | dismissed
+    identity_a: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    identity_b: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    person_a: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    person_b: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    device_a: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    device_b: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    severity: Mapped[str] = mapped_column(String(8), default="medium")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

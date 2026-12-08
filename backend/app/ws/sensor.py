@@ -57,6 +57,8 @@ async def sensor_ws(ws: WebSocket, token: str):
     pipe = manager.get_or_create(device)
     old = pipe.conn
     pipe.conn = ws
+    from ..services.identities import note_connection
+    note_connection(device.id, device.name, ws.client.host if ws.client else None, old is not None)
     if old is not None:  # same phone reconnected (or opened twice): drop the stale socket
         log.info("Device %s: replacing previous connection", device.id)
         with contextlib.suppress(Exception):
