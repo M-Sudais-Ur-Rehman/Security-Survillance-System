@@ -1,0 +1,237 @@
+"""Person identification + duplicate-id detection (app/ml/reid.py, app/services/identities.py,
+app/api/identities.py). Face embeddings are synthetic unit vectors: the logic, not the face model,
+is under test here (scripts/benchmark_identity.py measures the real model on LFW)."""
+import numpy as np
+from fastapi.testclient import TestClient
+
+from app.config import settings
+from app.ml.reid import GlobalReID
+from app.ml.types import Detection
+
+RNG = np.random.default_rng(7)
+
+
+class _NoBody:
+    session = None
+
+    def __call__(self, crops):
+        return []
+
+
+def person():
+    v = RNG.normal(size=512)
+    return v / np.linalg.norm(v)
+
+
+def noisy(v, s=0.03):
+    x = v + s * RNG.normal(size=512)
+    return x / np.linalg.norm(x)
+
+
+def blend(a, b, w):
+    x = w * a + (1 - w) * b
+    return x / np.linalg.norm(x)
+
+
+def det(tid, emb=None, pid=None, name=None):
+    d = Detection(track_id=tid, bbox=(10, 10, 60, 130), conf=0.9, source="face")
+    d.face_embedding, d.person_id, d.person_name = emb, pid, name
+    return d
+
+
+def see(r, dev, tid, v, t0, n=3, **kw):
+    ev = []
+    for i in range(n):
+        ev += r.observe(dev, f"cam{dev}", [det(tid, noisy(v), **kw)], None, t0 + i)
+    return ev
+
+
+def new_reid():
+    return GlobalReID(body=_NoBody())
+
+
+def test_same_person_keeps_id_after_days_and_across_cameras():
+    r = new_reid()
+    alice, bob = person(), person()
+    see(r, 1, 1, alice, 1000)
+    see(r, 1, 2, bob, 1000)
+    ev = see(r, 2, 5, alice, 1000 + 3 * 86400)          # three days later, another camera
+    assert [e.data["global_id"] for e in ev] == ["G1"]
+    assert sorted(g.gid for g in r.ids.values()) == [1, 2]
+    assert {s.device_id for s in r.get(1).sightings} == {1, 2}
+
+
+def test_people_seen_together_are_never_merged():
+    r = new_reid()
+    alice, bob = person(), person()
+    for i in range(3):  # Alice and Bob together in one frame -> known to be different
+        r.observe(1, "gate", [det(1, noisy(alice)), det(2, noisy(bob))], None, 100 + i)
+    assert 2 in r.get(1).distinct and 1 in r.get(2).distinct
+    r.get(2).face_sig = noisy(alice, 0.01)  # even if their face signatures later look alike (twins)
+    assert r.scan_duplicates(200) == []
+    assert r.get(1) is not r.get(2) and not r.drain_conflicts()
+
+
+def test_scan_auto_merges_strong_and_queues_weaker_duplicates():
+    r = new_reid()
+    a, b, c, d = (r._new(10) for _ in range(4))
+    base = person()
+    a.face_sig, b.face_sig = base, noisy(base, 0.01)                 # same person, two ids
+    other = person()
+    c.face_sig, d.face_sig = other, blend(other, person(), 0.37)      # similar, not certain
+    s_cd = float(c.face_sig @ d.face_sig)
+    assert settings.identity_duplicate_threshold <= s_cd < settings.identity_automerge_threshold
+    actions = r.scan_duplicates(20)
+    assert actions == [{"kind": "auto_merged", "keep": a.gid, "absorbed": b.gid, "score": actions[0]["score"]}]
+    assert r.get(b.gid) is a and r.resolve(b.gid) == a.gid
+    queued = [x for x in r.drain_conflicts() if x["kind"] == "duplicate_id"]
+    assert [(x["identity_a"], x["identity_b"]) for x in queued] == [(c.gid, d.gid)]
+    # the operator says they are different: never queued again
+    r.mark_distinct(c.gid, d.gid)
+    r._conflict_seen.clear()
+    r.scan_duplicates(30)
+    assert not [x for x in r.drain_conflicts() if x["kind"] == "duplicate_id"]
+
+
+def test_enrolled_person_under_two_ids_merges_but_clash_when_seen_together():
+    r = new_reid()
+    alice = person()
+    see(r, 1, 1, alice, 100, pid=5, name="Alice")
+    g2 = r._new(150)
+    g2.person_id = 5
+    r.scan_duplicates(200)
+    assert len([g for g in r.ids.values() if g.person_id == 5]) == 1
+    # two tracks recognised as the same enrolled person in one frame
+    r2 = new_reid()
+    imposter = person()
+    for i in range(3):
+        r2.observe(1, "gate", [det(1, noisy(alice), pid=5, name="Alice"), det(2, noisy(imposter), pid=5, name="Alice")],
+                   None, 100 + i)
+    assert "identity_clash" in {c["kind"] for c in r2.drain_conflicts()}
+
+
+def test_simultaneous_and_impossible_travel_use_camera_positions():
+    r = new_reid()
+    alice = person()
+    r.positions = {1: (24.8600, 67.0000), 2: (24.8601, 67.0001), 3: (24.9600, 67.1000)}  # 2 is next to 1, 3 is ~15 km away
+    see(r, 1, 1, alice, 100)
+    for i in range(3):  # same moment on camera 2 (overlapping view) and camera 3 (far)
+        r.observe(1, "cam1", [det(1, noisy(alice))], None, 103 + i)
+        r.observe(2, "cam2", [det(7, noisy(alice))], None, 103 + i)
+    assert not r.drain_conflicts()
+    for i in range(3):
+        r.observe(1, "cam1", [det(1, noisy(alice))], None, 106 + i)
+        r.observe(3, "cam3", [det(8, noisy(alice))], None, 106 + i)
+    c = r.drain_conflicts()
+    got = {(x["kind"], x["severity"], x["device_a"], x["device_b"]) for x in c}
+    assert ("simultaneous", "high", 1, 3) in got and all(d == 3 for *_, d in got)  # never the overlapping 1-2 pair
+    # impossible travel: camera 1, then 60 s later camera 3 (15 km)
+    r2 = new_reid()
+    r2.positions = r.positions
+    see(r2, 1, 1, alice, 100)
+    see(r2, 3, 2, alice, 170)
+    c = r2.drain_conflicts()
+    assert c and c[0]["kind"] == "impossible_travel" and c[0]["data"]["speed_mps"] > 100
+
+
+def test_split_and_merge_round_trip():
+    r = new_reid()
+    alice = person()
+    see(r, 1, 1, alice, 100)
+    see(r, 2, 2, alice, 200)
+    g = r.get(1)
+    assert len(g.sightings) == 2
+    new = r.split(1, [g.sightings[1].sid], now=1000)
+    assert [s.device_id for s in new.sightings] == [2] and [s.device_id for s in g.sightings] == [1]
+    assert new.gid in g.distinct and new.face_sig is not None
+    r.scan_duplicates(1001)  # distinct: not merged back although the faces agree
+    assert r.get(new.gid) is new
+    merged = r.merge(1, new.gid)
+    assert merged.gid == 1 and len(merged.sightings) == 2 and r.resolve(new.gid) == 1
+
+
+def test_device_clone_needs_ping_pong_not_a_single_handover():
+    from app.ml.reid import get_reid
+    from app.services import identities as svc
+    get_reid().drain_conflicts()
+    svc.note_connection(77, "badge", "10.0.0.5", False, now=1000)
+    svc.note_connection(77, "badge", "100.64.0.9", True, now=1010)   # Wi-Fi -> mobile data
+    assert not get_reid().drain_conflicts()
+    for i, host in enumerate(["10.0.0.5", "100.64.0.9", "10.0.0.5"]):
+        svc.note_connection(77, "badge", host, True, now=1020 + i)
+    assert [c["kind"] for c in get_reid().drain_conflicts()] == ["device_clone"]
+
+
+def test_wearable_mismatch_and_identity_device_link():
+    from app.services.fusion import FusionEngine, Link, WearableInfo
+    from app.services.identities import check_wearables
+    r = new_reid()
+    bob = person()
+    see(r, 1, 3, bob, 100, pid=2, name="Bob")
+    fe = FusionEngine()
+    fe.wearables[50] = WearableInfo(device_id=50, name="Alice's band", person_id=1, person_name="Alice")
+    fe.links[50] = Link(50, 1, 3, "motion", 0.8, 100, 102)
+    check_wearables(r, fe, now=103)
+    c = r.drain_conflicts()
+    assert [(x["kind"], x["person_a"], x["person_b"]) for x in c] == [("wearable_mismatch", 1, 2)]
+    assert r.get(1).wearable_ids == {50}
+
+
+def _login(c):
+    tok = c.post("/api/auth/login", data={"username": "admin", "password": "admin123"}).json()["access_token"]
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def test_identity_api_persistence_and_operator_tools():
+    from app.main import app
+    from app.ml import reid as reid_mod
+    from app.services import identities as svc
+    import time
+    T = time.time() - 3600
+    with TestClient(app) as c:
+        h = _login(c)
+        r = reid_mod.get_reid()
+        alice, bob = person(), person()
+        see(r, 1, 1, alice, T + 0)
+        see(r, 2, 2, bob, T + 100)
+        see(r, 2, 3, alice, T + 200)
+        ga = r.get(1).gid if r.get(1) else None
+        items = c.get("/api/identities", headers=h).json()["items"]
+        assert {i["id"] for i in items} >= {1, 2}
+        assert c.patch("/api/identities/G1", json={"name": "Visitor in red"}, headers=h).json()["name"] == "Visitor in red"
+        assert c.get("/api/identities?q=red", headers=h).json()["total"] == 1
+        detail = c.get("/api/identities/1", headers=h).json()
+        assert detail["display_name"] == "Visitor in red" and len(detail["sightings"]) == 2
+        # split the second sighting off, then merge it back via a conflict resolution
+        sid = sorted(s["id"] for s in detail["sightings"])[1]
+        new = c.post("/api/identities/1/split", json={"sighting_ids": [sid]}, headers=h).json()["new"]
+        assert new["sighting_count"] == 1
+        assert c.post("/api/identities/merge", json={"keep": 1, "absorb": [new["id"]]}, headers=h).status_code == 200
+        assert c.get(f"/api/identities/{new['id']}", headers=h).json()["id"] == 1  # alias resolves
+        # a queued duplicate -> operator says "different people"
+        g3 = r._new(T + 300)
+        g3.face_sig = blend(bob, person(), 0.37)
+        r.scan_duplicates(T + 301)
+        svc.flush()
+        conflicts = c.get("/api/identities/conflicts", headers=h).json()
+        dup = [x for x in conflicts if x["kind"] == "duplicate_id"]
+        assert dup and {dup[0]["identity_a"]["id"], dup[0]["identity_b"]["id"]} == {2, g3.gid}
+        assert c.post(f"/api/identities/conflicts/{dup[0]['id']}/resolve", json={"action": "distinct"},
+                      headers=h).json()["status"] == "distinct"
+        assert g3.gid in r.get(2).distinct
+        stats = c.get("/api/identities/stats", headers=h).json()
+        assert stats["identities"] >= 3 and stats["named"] >= 1
+        # enrol an identity as a known person (no face model in tests: stored signatures are used)
+        res = c.post("/api/identities/2/enroll", json={"name": "Bob"}, headers=h)
+        assert res.status_code == 200, res.text
+        assert r.get(2).person_id == res.json()["person_id"]
+        assert c.delete(f"/api/identities/{g3.gid}", headers=h).json()["ok"]
+        assert c.get(f"/api/identities/{g3.gid}", headers=h).status_code == 404
+        svc.flush()
+    # a fresh registry (server restart) gets the same identities back and continues the numbering
+    fresh = new_reid()
+    assert svc.load(fresh) >= 2
+    assert fresh.get(1).name == "Visitor in red" and fresh.next_gid > max(fresh.ids)
+    ev = see(fresh, 4, 1, alice, T + 400)
+    assert ev and ev[0].data["global_id"] == "G1"
+    assert ga == 1

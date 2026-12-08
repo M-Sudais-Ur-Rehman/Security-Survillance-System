@@ -1,13 +1,17 @@
-import { AlertTriangle, Footprints, MapPin, ScanFace, Users, Activity, Cpu, Link2, Navigation } from "lucide-react";
+import { AlertTriangle, FingerprintPattern, Footprints, MapPin, ScanFace, Users, Activity, Cpu, Link2, Navigation } from "lucide-react";
 import { EventRow, fmtTime, timeAgo } from "@/lib/api";
 import { cn, sevStyle, titleCase } from "@/lib/utils";
 import { SeverityBadge } from "./ui";
 
 export const CATEGORY_ICON: Record<string, typeof Activity> = {
   person: ScanFace, action: Footprints, anomaly: AlertTriangle, interaction: Users, imu: Activity,
-  geofence: MapPin, gps: Navigation, fusion: Link2, system: Cpu,
+  geofence: MapPin, gps: Navigation, fusion: Link2, system: Cpu, identity: FingerprintPattern, reid: FingerprintPattern,
 };
-export const describe = (e: Pick<EventRow, "type" | "data">) => `${titleCase(e.type)}${e.data?.name ? ` · ${e.data.name}` : ""}`;
+export const describe = (e: Pick<EventRow, "type" | "data">) => {
+  const d = e.data ?? {};
+  const who = d.name ?? d.person_name ?? (d.global_id as string | undefined) ?? (d.identity_a as string | undefined);
+  return `${titleCase(e.type)}${who ? ` · ${who}` : ""}`;
+};
 
 export default function EventItem({ e, deviceName, onClick, selected, compact }: { e: EventRow & { rule?: string | null }; deviceName?: string; onClick?: () => void; selected?: boolean; compact?: boolean }) {
   const Icon = CATEGORY_ICON[e.category] ?? Activity;

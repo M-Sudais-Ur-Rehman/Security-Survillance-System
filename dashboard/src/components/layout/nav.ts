@@ -1,4 +1,4 @@
-import { Activity, BarChart3, Bell, HeartPulse, Rocket, ScrollText, BrainCircuit, Cctv, Film, LayoutDashboard, Map, Settings, ShieldCheck, Smartphone, UserSquare2, Users } from "lucide-react";
+import { Activity, BarChart3, Bell, FingerprintPattern, HeartPulse, Rocket, ScrollText, BrainCircuit, Cctv, Film, LayoutDashboard, Map, Settings, ShieldCheck, Smartphone, UserSquare2, Users } from "lucide-react";
 import type { Role } from "@/lib/api";
 
 export interface NavItem { to: string; label: string; icon: typeof Activity; minRole?: Role; keywords?: string }
@@ -13,6 +13,7 @@ export const NAV: { section: string; items: NavItem[] }[] = [
   { section: "Investigate", items: [
     { to: "/alerts", label: "Alerts & Events", icon: Bell, keywords: "incidents timeline acknowledge" },
     { to: "/recordings", label: "Recordings", icon: Film, keywords: "footage clips playback" },
+    { to: "/identities", label: "Identities", icon: FingerprintPattern, keywords: "person id re-identification duplicates merge split journey who" },
     { to: "/reports", label: "Reports", icon: BarChart3, keywords: "analytics heatmap statistics pdf export" },
   ] },
   { section: "Configure", items: [

@@ -12,7 +12,7 @@ export interface DetectionMsg {
   track_id: number; bbox: [number, number, number, number]; conf: number; action: string; action_conf?: number;
   person_id: number | null; person_name: string | null; keypoints?: [number, number, number][];
   /** "face" = face-only track (body out of frame); global_id = cross-camera identity */
-  source?: "body" | "face"; global_id?: string | null; face_bbox?: [number, number, number, number]; face_quality?: number | null; face_score?: number;
+  source?: "body" | "face"; global_id?: string | null; identity_name?: string | null; face_bbox?: [number, number, number, number]; face_quality?: number | null; face_score?: number;
 }
 export interface LabelingMsg { task: string; label: string; state: "countdown" | "recording" | "done"; remaining: number; count: number }
 export interface FrameMsg {

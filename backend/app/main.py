@@ -16,7 +16,7 @@ from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import audit, notify  # noqa: F401  (registers audit_log / user_notify tables)
-from .api import actions, auth, devices, events, persons, recordings, reports, sensors
+from .api import actions, auth, devices, events, identities, persons, recordings, reports, sensors
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_columns
 from .models import User
@@ -45,10 +45,19 @@ async def lifespan(_: FastAPI):
     from .ml.learning.trainer import auto_retrain_loop
     from .services.pipeline import manager
     retrain_task = asyncio.create_task(auto_retrain_loop())
+    from .services import identities as identity_service
+    n = identity_service.load()
+    log.info("Person identities loaded: %d", n)
+    identity_task = asyncio.create_task(identity_service.identity_loop())
     n = await manager.start_pulled_sources()
     log.info("Started %d USB/RTSP/HTTP/file cameras", n)
     yield
     retrain_task.cancel()
+    identity_task.cancel()
+    try:
+        identity_service.flush()
+    except Exception:
+        log.exception("could not save identities")
     for device_id in list(manager.pipelines):
         manager.remove(device_id)
 
@@ -58,7 +67,8 @@ app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (actions.router, auth.router, devices.info_router, devices.router, events.router, persons.router,
+for r in (actions.router, auth.router, devices.info_router, devices.router, events.router, identities.router,
+          persons.router,
           recordings.router, reports.router, sensors.router, sensor.router, dashboard.router):
     app.include_router(r)
 

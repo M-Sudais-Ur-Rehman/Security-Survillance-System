@@ -1,26 +1,41 @@
-"""Cross-camera person re-identification: one global ID ("G12") per person across all cameras
-and across re-entries into the same camera, plus a sightings log (where and when the person was
-seen). This is the "person journey" / "search across cameras" feature of commercial VMS.
+"""Person identification: every person the cameras see gets one persistent identity ("G12"),
+consistent across cameras, across re-entries into the same camera and across days, plus a sightings
+log (the person's journey). Operators can name an identity, enrol it for face recognition, merge
+duplicates and split wrong links (app/api/identities.py). The registry is persisted to the
+database by app/services/identities.py.
 
-Cues, strongest first:
-1. Enrolled identity (face recognition confirmed a watch-list person): same person_id means the same
-   global ID.
+Cues used to link a new track to an existing identity, strongest first:
+1. Enrolled identity (face recognition confirmed an enrolled person): same person_id means the
+   same identity.
 2. Face appearance of *unknown* people: the per-track mean ArcFace embedding. On public test clips
    ArcFace separates people cleanly (same person >= 0.48, different people <= 0.09), so a
    track-averaged similarity >= REID_FACE_THRESHOLD (0.45) with a margin over the runner-up is a
-   reliable link.
+   reliable link. Faces are matched against every identity kept in memory (identity_retention_days).
 3. Optional body appearance: if MODELS_DIR/reid.onnx exists (a person re-ID network such as OSNet
-   or LMBN exported to ONNX, input 1x3x256x128), body embeddings link people whose face is not
-   visible. Not shipped by default. We measured generic ImageNet features and colour histograms on
-   the same clips: they rate different people in the same scene as more similar than the same
-   person over time, so they are deliberately NOT used.
+   exported to ONNX, input Nx3x256x128), body embeddings link people whose face is not visible,
+   within REID_WINDOW_MINUTES only (clothes change between days). Generic ImageNet features and
+   colour histograms were measured and rejected: they rate different people in one scene as more
+   similar than one person over time.
 
-The registry is shared by all camera pipelines (thread-safe). IDs live for REID_WINDOW_MINUTES
-after the last sighting.
+Duplicate / inconsistency detection (each becomes an IdentityConflict for review plus an event):
+* duplicate_id       two identities whose face signatures agree (the same person got two ids, e.g. the
+                     face was hidden at first). Very strong agreement is merged automatically
+                     (auto_merged); a weaker one is queued for the operator.
+* identity_clash     two identities with the same enrolled person seen in the same frame (one of them
+                     is a misidentification, a look-alike or a photo held up to the camera).
+* simultaneous       one identity on two cameras at the same moment that are too far apart to overlap
+                     (cloned badge photo, spoofing, or a wrong link).
+* impossible_travel  seen on camera A and then camera B faster than a person can move between them.
+* wearable_mismatch  a wearable assigned to one person is carried by someone the cameras recognise as
+                     someone else (device swapped or borrowed). Checked in app/services/identities.py.
+Two identities seen together in one frame are known to be different people and are never merged.
+
+The registry is shared by all camera pipelines (thread-safe).
 """
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -35,22 +50,48 @@ log = logging.getLogger(__name__)
 MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
+TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
+SIMULTANEOUS_S = 2.0   # two cameras "at the same moment"
+CONFLICT_COOLDOWN = 600.0
+MAX_SIGHTINGS = 100
+MAX_IDENTITIES = 20000
 
 
 def _norm(v: np.ndarray) -> np.ndarray:
     return v / (np.linalg.norm(v) + 1e-9)
 
 
+def haversine_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371000 * math.asin(math.sqrt(min(1.0, h)))
+
+
 @dataclass
 class Sighting:
+    sid: int
     device_id: int
     device_name: str
     first: float
     last: float
+    via: str = "new"
+    face_sum: np.ndarray | None = None
+    face_n: int = 0
+    thumb: str | None = None
+    dirty: bool = True
+
+    @property
+    def face_sig(self) -> np.ndarray | None:
+        return None if self.face_sum is None or self.face_n == 0 else _norm(self.face_sum)
+
+    def add_face(self, emb: np.ndarray) -> None:
+        self.face_sum = emb.copy() if self.face_sum is None or self.face_sum.shape != emb.shape else self.face_sum + emb
+        self.face_n += 1
 
     def to_dict(self) -> dict:
-        return {"device_id": self.device_id, "device_name": self.device_name, "first": self.first, "last": self.last,
-                "seconds": round(self.last - self.first, 1)}
+        return {"id": self.sid, "device_id": self.device_id, "device_name": self.device_name, "first": self.first,
+                "last": self.last, "seconds": round(self.last - self.first, 1), "via": self.via,
+                "has_face": self.face_n > 0, "thumb": bool(self.thumb)}
 
 
 @dataclass
@@ -58,19 +99,44 @@ class GlobalIdentity:
     gid: int
     face_sig: np.ndarray | None = None
     body_sig: np.ndarray | None = None
+    face_obs: int = 0
     person_id: int | None = None
     person_name: str | None = None
+    name: str | None = None          # operator label
+    notes: str = ""
     sightings: list[Sighting] = field(default_factory=list)
+    first_seen: float = 0.0
     last_seen: float = 0.0
+    body_seen: float = 0.0           # last time the body signature was refreshed
     active: set[tuple[int, int]] = field(default_factory=set)  # (device, track) currently bound
+    devices: set[int] = field(default_factory=set)
+    wearable_ids: set[int] = field(default_factory=set)
+    distinct: set[int] = field(default_factory=set)  # ids known to be other people (seen together / operator)
+    best_face_q: float = 0.0
+    thumb: str | None = None
+    status: str = "active"           # active | merged
+    merged_into: int | None = None
+    pending_via: str | None = None   # how the last track was linked; recorded on its next new sighting
+    dirty: bool = True
 
     @property
     def label(self) -> str:
         return f"G{self.gid}"
 
-    def to_dict(self) -> dict:
-        return {"global_id": self.label, "person_id": self.person_id, "person_name": self.person_name,
-                "last_seen": self.last_seen, "sightings": [s.to_dict() for s in self.sightings[-20:]]}
+    @property
+    def display_name(self) -> str | None:
+        return self.name or self.person_name
+
+    def to_dict(self, sightings: int = 20) -> dict:
+        return {"global_id": self.label, "id": self.gid, "name": self.name, "display_name": self.display_name,
+                "person_id": self.person_id, "person_name": self.person_name, "notes": self.notes,
+                "first_seen": self.first_seen, "last_seen": self.last_seen, "face_obs": self.face_obs,
+                "has_face": self.face_sig is not None, "has_body": self.body_sig is not None,
+                "devices": sorted(self.devices), "wearable_ids": sorted(self.wearable_ids),
+                "status": self.status, "merged_into": self.merged_into, "thumb": bool(self.thumb),
+                "active_on": sorted({dev for dev, _ in self.active}),
+                "sighting_count": len(self.sightings),
+                "sightings": [s.to_dict() for s in self.sightings[-sightings:]] if sightings else []}
 
 
 @dataclass
@@ -111,19 +177,67 @@ class BodyEncoder:
 
 
 class GlobalReID:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
+    def __init__(self, body: BodyEncoder | None = None) -> None:
+        self.lock = threading.RLock()
         self.ids: dict[int, GlobalIdentity] = {}
+        self.aliases: dict[int, int] = {}            # merged id -> surviving id
         self.tracks: dict[tuple[int, int], _Track] = {}
         self.next_gid = 1
-        self.body = BodyEncoder()
+        self.next_sid = 1
+        self.body = body if body is not None else BodyEncoder()
+        self.positions: dict[int, tuple[float, float]] = {}   # camera id -> (lat, lon), set by the service
+        self.position_fn = None                                # optional callable(device_id) -> (lat, lon) | None
+        self.conflicts: list[dict] = []                        # new conflicts, drained by the service
+        self._conflict_seen: dict[tuple, float] = {}
+        self.merged_out: list[GlobalIdentity] = []            # absorbed identities, for the service
+        self.deleted: list[int] = []                           # ids removed by an operator, for the service
+        self.thumbs_dir = None                                 # set by the service (Path); None = no thumbnails
+        self._thumb_jobs: list[tuple[str, np.ndarray]] = []
+
+    # ---------- helpers ----------
+    def resolve(self, gid: int) -> int:
+        seen = set()
+        while gid in self.aliases and gid not in seen:
+            seen.add(gid)
+            gid = self.aliases[gid]
+        return gid
+
+    def get(self, gid: int) -> GlobalIdentity | None:
+        return self.ids.get(self.resolve(gid))
+
+    def _position(self, device_id: int) -> tuple[float, float] | None:
+        if self.position_fn is not None:
+            try:
+                p = self.position_fn(device_id)
+                if p:
+                    return p
+            except Exception:
+                pass
+        return self.positions.get(device_id)
+
+    def _conflict(self, kind: str, now: float, key: tuple, severity: str = "medium", **kw) -> None:
+        k = (kind,) + key
+        if now - self._conflict_seen.get(k, -1e18) < CONFLICT_COOLDOWN:
+            return
+        self._conflict_seen[k] = now
+        self.conflicts.append({"kind": kind, "ts": now, "severity": severity, **kw})
+
+    def add_conflict(self, kind: str, key: tuple, severity: str = "medium", now: float | None = None, **kw) -> None:
+        """For other modules (device clone detection, wearable mismatch)."""
+        with self.lock:
+            self._conflict(kind, now or time.time(), key, severity, **kw)
+
+    def drain_conflicts(self) -> list[dict]:
+        with self.lock:
+            out, self.conflicts = self.conflicts, []
+            return out
 
     # ---------- matching ----------
-    def _best(self, sig: np.ndarray, attr: str, exclude: set[int]) -> tuple[int | None, float, float]:
+    def _best(self, sig: np.ndarray, attr: str, exclude: set[int], since: float = 0.0) -> tuple[int | None, float, float]:
         scores = []
         for g in self.ids.values():
             ref = getattr(g, attr)
-            if ref is None or g.gid in exclude or ref.shape != sig.shape:
+            if ref is None or g.gid in exclude or ref.shape != sig.shape or g.status != "active" or g.last_seen < since:
                 continue
             scores.append((float(ref @ sig), g.gid))
         if not scores:
@@ -131,8 +245,8 @@ class GlobalReID:
         scores.sort(reverse=True)
         return scores[0][1], scores[0][0], scores[1][0] if len(scores) > 1 else 0.0
 
-    def _new(self) -> GlobalIdentity:
-        g = GlobalIdentity(self.next_gid)
+    def _new(self, now: float) -> GlobalIdentity:
+        g = GlobalIdentity(self.next_gid, first_seen=now, last_seen=now)
         self.ids[g.gid] = g
         self.next_gid += 1
         return g
@@ -151,8 +265,8 @@ class GlobalReID:
                 emb = getattr(d, "face_embedding", None)
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
-                if (self.body.session is not None and img is not None and d.source == "body" and t.gid is None
-                        and d.conf >= 0.5 and d.height >= 96):
+                if (self.body.session is not None and img is not None and d.source == "body" and d.conf >= 0.5
+                        and d.height >= 96 and (t.gid is None or len(t.bodies) < MAX_TRACK_OBS)):
                     x1, y1, x2, y2 = map(int, d.bbox)
                     crop = img[max(0, y1):y2, max(0, x1):x2]
                     if crop.size:
@@ -162,9 +276,14 @@ class GlobalReID:
             for (d, _), b in zip(body_crops, bodies):
                 t = self.tracks[(device_id, d.track_id)]
                 t.bodies = (t.bodies + [b])[-MAX_TRACK_OBS:]
+            frame_gids: list[int] = []
             for d in dets:
                 key = (device_id, d.track_id)
                 t = self.tracks[key]
+                if t.gid is not None:
+                    t.gid = self.resolve(t.gid)
+                    if t.gid not in self.ids:
+                        t.gid = None
                 if t.gid is None:
                     ev = self._assign(key, t, d, device_id, now)
                     if ev:
@@ -173,9 +292,21 @@ class GlobalReID:
                 if g is None:
                     continue
                 g.active.add(key)
-                self._update_identity(g, t, d, device_id, device_name, now)
+                self._update_identity(g, t, d, device_id, device_name, img, now)
                 d.global_id = g.label
+                if g.name and not d.person_name:
+                    d.identity_name = g.name
+                frame_gids.append(g.gid)
+            self._co_seen(frame_gids, now)
+            for gid in set(frame_gids):
+                self._check_simultaneous(self.ids[gid], now)
             self._expire(now)
+            jobs, self._thumb_jobs = self._thumb_jobs, []
+        for path, crop in jobs:
+            try:
+                cv2.imwrite(path, crop, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            except Exception:
+                log.exception("could not write %s", path)
         return events
 
     def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
@@ -184,65 +315,379 @@ class GlobalReID:
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
         gid, score, via = None, 0.0, None
         if d.person_id is not None:  # enrolled identity: strongest cue
-            gid = next((g.gid for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy), None)
-            via = "identity"
+            cands = [g for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy and g.status == "active"]
+            if cands:
+                gid, via = max(cands, key=lambda g: g.last_seen).gid, "identity"
         if gid is None and len(t.faces) >= MIN_FACE_OBS:
             sig = _norm(np.mean(t.faces, axis=0))
             best, s1, s2 = self._best(sig, "face_sig", busy)
             if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
                 gid, score, via = best, s1, "face"
             elif d.person_id is None:
-                gid, via = self._new().gid, "new"
+                gid, via = self._new(now).gid, "new"
         if gid is None and len(t.bodies) >= MIN_BODY_OBS and not t.faces:
             sig = _norm(np.mean(t.bodies, axis=0))
-            best, s1, s2 = self._best(sig, "body_sig", busy)
+            best, s1, s2 = self._best(sig, "body_sig", busy, since=now - settings.reid_window_minutes * 60)
             if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
                 gid, score, via = best, s1, "body"
             else:
-                gid, via = self._new().gid, "new"
+                gid, via = self._new(now).gid, "new"
         if gid is None and d.person_id is not None:
-            gid, via = self._new().gid, "new"
+            gid, via = self._new(now).gid, "new"
         if gid is None:
             return None
         t.gid = gid
         g = self.ids[gid]
+        g.dirty = True
+        g.pending_via = via
         if via != "new" and g.sightings:
             prev = g.sightings[-1]
+            self._check_travel(g, prev, device_id, now)
             return DetectedEvent("reid", "seen_again", round(score, 3) if score else 1.0, d.track_id, d.person_id, {
                 "global_id": g.label, "via": via, "from_device": prev.device_id, "from_name": prev.device_name,
-                "gap_seconds": round(now - prev.last, 1), "same_camera": prev.device_id == device_id})
+                "gap_seconds": round(now - prev.last, 1), "same_camera": prev.device_id == device_id,
+                "name": g.display_name})
         return None
 
-    def _update_identity(self, g: GlobalIdentity, t: _Track, d: Detection, device_id: int, device_name: str, now: float) -> None:
-        if t.faces:
+    def _update_identity(self, g: GlobalIdentity, t: _Track, d: Detection, device_id: int, device_name: str,
+                         img: np.ndarray | None, now: float) -> None:
+        emb = getattr(d, "face_embedding", None)
+        if t.faces and emb is not None:
             sig = _norm(np.mean(t.faces, axis=0))
-            g.face_sig = sig if g.face_sig is None else _norm(0.8 * g.face_sig + 0.2 * sig)
-        if t.bodies:
+            g.face_sig = sig if g.face_sig is None or g.face_sig.shape != sig.shape else _norm(0.8 * g.face_sig + 0.2 * sig)
+            g.face_obs += 1
+            g.dirty = True
+        if t.bodies and (now - g.body_seen > 1.0 or g.body_sig is None):
             sig = _norm(np.mean(t.bodies, axis=0))
-            g.body_sig = sig if g.body_sig is None else _norm(0.8 * g.body_sig + 0.2 * sig)
-        if d.person_id is not None:
-            g.person_id, g.person_name = d.person_id, d.person_name
-        if g.sightings and g.sightings[-1].device_id == device_id and now - g.sightings[-1].last < 10:
-            g.sightings[-1].last = now
-        else:
-            g.sightings.append(Sighting(device_id, device_name, now, now))
-            g.sightings = g.sightings[-100:]
+            g.body_sig = sig if g.body_sig is None or g.body_sig.shape != sig.shape else _norm(0.8 * g.body_sig + 0.2 * sig)
+            g.body_seen = now
+        if d.person_id is not None and (g.person_id != d.person_id or g.person_name != d.person_name):
+            g.person_id, g.person_name, g.dirty = d.person_id, d.person_name, True
+        if d.wearable_id is not None and d.wearable_id not in g.wearable_ids:
+            g.wearable_ids.add(d.wearable_id)
+            g.dirty = True
+        if device_id not in g.devices:
+            g.devices.add(device_id)
+            g.dirty = True
+        s = g.sightings[-1] if g.sightings else None
+        if s is None or s.device_id != device_id or now - s.last >= 10:
+            s = Sighting(self.next_sid, device_id, device_name, now, now, via=g.pending_via or "new")
+            self.next_sid += 1
+            g.pending_via = None
+            g.sightings.append(s)
+            g.sightings = g.sightings[-MAX_SIGHTINGS:]
+            if self.thumbs_dir is not None and img is not None:
+                crop = self._crop(img, d.bbox, 0.05)
+                if crop is not None:
+                    s.thumb = str(self.thumbs_dir / f"s{s.sid}.jpg")
+                    self._thumb_jobs.append((s.thumb, crop))
+        s.last = now
+        s.dirty = True
+        if emb is not None:
+            s.add_face(emb)
+        q = d.face_quality or 0.0
+        if self.thumbs_dir is not None and img is not None and d.face_bbox is not None and emb is not None and q > g.best_face_q + 0.05:
+            crop = self._crop(img, d.face_bbox, 0.6)
+            if crop is not None:
+                g.best_face_q = q
+                g.thumb = str(self.thumbs_dir / f"G{g.gid}.jpg")
+                self._thumb_jobs.append((g.thumb, crop))
         g.last_seen = now
+        if g.first_seen == 0:
+            g.first_seen = now
 
+    @staticmethod
+    def _crop(img: np.ndarray, box, pad: float) -> np.ndarray | None:
+        h, w = img.shape[:2]
+        x1, y1, x2, y2 = box
+        bw, bh = x2 - x1, y2 - y1
+        x1, y1 = int(max(0, x1 - pad * bw)), int(max(0, y1 - pad * bh))
+        x2, y2 = int(min(w, x2 + pad * bw)), int(min(h, y2 + pad * bh))
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            return None
+        crop = img[y1:y2, x1:x2]
+        scale = 256 / max(crop.shape[:2])
+        return cv2.resize(crop, None, fx=scale, fy=scale) if scale < 1 else crop.copy()
+
+    # ---------- duplicate / inconsistency checks (live) ----------
+    def _co_seen(self, gids: list[int], now: float) -> None:
+        """Identities visible in one frame are different people. Two of them with the same enrolled
+        person is an identity clash."""
+        uniq = sorted(set(gids))
+        for i, a in enumerate(uniq):
+            for b in uniq[i + 1:]:
+                ga, gb = self.ids[a], self.ids[b]
+                if b not in ga.distinct:
+                    ga.distinct.add(b)
+                    gb.distinct.add(a)
+                    ga.dirty = gb.dirty = True
+                if ga.person_id is not None and ga.person_id == gb.person_id:
+                    dev = next((dv for dv, _ in ga.active), None)
+                    self._conflict("identity_clash", now, (a, b), "high", identity_a=a, identity_b=b,
+                                   person_a=ga.person_id, person_b=gb.person_id, device_a=dev, device_b=dev,
+                                   data={"person_name": ga.person_name,
+                                         "reason": "the same enrolled person was recognised twice in one frame"})
+
+    def _check_simultaneous(self, g: GlobalIdentity, now: float) -> None:
+        devs = sorted({dev for dev, tr in g.active
+                       if now - self.tracks.get((dev, tr), _Track()).last_seen <= SIMULTANEOUS_S})
+        if len(devs) < 2 or (g.person_id is None and g.face_sig is None):
+            return  # only identities backed by a face / enrolment: a body-only link is too weak to accuse
+        for i, a in enumerate(devs):
+            for b in devs[i + 1:]:
+                pa, pb = self._position(a), self._position(b)
+                if pa and pb:
+                    dist = haversine_m(pa, pb)
+                    if dist <= settings.identity_overlap_m:
+                        continue
+                    sev, data = "high", {"distance_m": round(dist)}
+                elif settings.identity_flag_unknown_positions:
+                    sev, data = "low", {"distance_m": None, "reason": "camera positions unknown"}
+                else:
+                    continue
+                data.update(name=g.display_name, global_id=g.label)
+                self._conflict("simultaneous", now, (g.gid, a, b), sev, identity_a=g.gid, person_a=g.person_id,
+                               device_a=a, device_b=b, data=data)
+
+    def _check_travel(self, g: GlobalIdentity, prev: Sighting, device_id: int, now: float) -> None:
+        if prev.device_id == device_id:
+            return
+        pa, pb = self._position(prev.device_id), self._position(device_id)
+        if not (pa and pb):
+            return
+        dist = haversine_m(pa, pb)
+        gap = max(now - prev.last, 0.0)
+        if dist <= settings.identity_overlap_m or gap <= SIMULTANEOUS_S:
+            return  # overlapping cameras / simultaneous (handled by _check_simultaneous)
+        speed = dist / max(gap, 0.1)
+        if speed > settings.identity_max_speed_mps:
+            self._conflict("impossible_travel", now, (g.gid, prev.device_id, device_id), "high", identity_a=g.gid,
+                           person_a=g.person_id, device_a=prev.device_id, device_b=device_id, score=round(speed, 1),
+                           data={"distance_m": round(dist), "gap_seconds": round(gap, 1), "speed_mps": round(speed, 1),
+                                 "name": g.display_name, "global_id": g.label})
+
+    # ---------- duplicate scan (periodic) ----------
+    def scan_duplicates(self, now: float | None = None) -> list[dict]:
+        """Find identities that are probably the same person. Merges the certain ones, queues the rest.
+        Returns the actions taken (also queued as conflicts)."""
+        now = now or time.time()
+        actions = []
+        with self.lock:
+            live = [g for g in self.ids.values() if g.status == "active"]
+            # 1) the same enrolled person under two ids (never seen together) -> merge
+            by_person: dict[int, list[GlobalIdentity]] = {}
+            for g in live:
+                if g.person_id is not None:
+                    by_person.setdefault(g.person_id, []).append(g)
+            for group in by_person.values():
+                group.sort(key=lambda g: g.first_seen or g.last_seen)
+                keep = group[0]
+                for other in group[1:]:
+                    if other.gid in keep.distinct or keep.status != "active" or other.status != "active":
+                        continue
+                    self._merge(keep, other, now)
+                    actions.append(("auto_merged", keep.gid, other.gid, 1.0, "same enrolled person"))
+            # 2) face signatures that agree
+            live = [g for g in self.ids.values() if g.status == "active" and g.face_sig is not None]
+            if len(live) >= 2:
+                dims = {}
+                for g in live:
+                    dims.setdefault(g.face_sig.shape[0], []).append(g)
+                for group in dims.values():
+                    m = np.stack([g.face_sig for g in group])
+                    sim = m @ m.T
+                    np.fill_diagonal(sim, -1)
+                    pairs = np.argwhere(np.triu(sim >= settings.identity_duplicate_threshold, 1))
+                    for i, j in sorted(pairs.tolist(), key=lambda p: -sim[p[0], p[1]]):
+                        a, b = group[i], group[j]
+                        if a.status != "active" or b.status != "active" or b.gid in a.distinct:
+                            continue
+                        if a.person_id is not None and b.person_id is not None and a.person_id != b.person_id:
+                            continue  # face recognition already says they are different enrolled people
+                        s = float(sim[i, j])
+                        keep, other = (a, b) if (a.first_seen or a.last_seen) <= (b.first_seen or b.last_seen) else (b, a)
+                        if s >= settings.identity_automerge_threshold:
+                            self._merge(keep, other, now)
+                            actions.append(("auto_merged", keep.gid, other.gid, s, "face signatures agree"))
+                        else:
+                            self._conflict("duplicate_id", now, (keep.gid, other.gid), "medium", identity_a=keep.gid,
+                                           identity_b=other.gid, person_a=keep.person_id, person_b=other.person_id,
+                                           score=round(s, 3), data={"reason": "face signatures are similar"})
+            for kind, keep, other, s, why in actions:
+                self._conflict(kind, now, (keep, other), "low", identity_a=keep, identity_b=other, score=round(s, 3),
+                               status="merged", data={"reason": why})
+        return [{"kind": k, "keep": a, "absorbed": b, "score": s} for k, a, b, s, _ in actions]
+
+    # ---------- operator tools ----------
+    def _merge(self, keep: GlobalIdentity, other: GlobalIdentity, now: float) -> None:
+        n1, n2 = max(keep.face_obs, 1), max(other.face_obs, 1)
+        if other.face_sig is not None:
+            if keep.face_sig is None or keep.face_sig.shape != other.face_sig.shape:
+                keep.face_sig = other.face_sig if keep.face_sig is None else keep.face_sig
+            else:
+                keep.face_sig = _norm(n1 * keep.face_sig + n2 * other.face_sig)
+        if other.body_sig is not None and keep.body_sig is None:
+            keep.body_sig = other.body_sig
+        keep.face_obs += other.face_obs
+        keep.person_id = keep.person_id if keep.person_id is not None else other.person_id
+        keep.person_name = keep.person_name or other.person_name
+        keep.name = keep.name or other.name
+        if other.notes and other.notes not in keep.notes:
+            keep.notes = (keep.notes + "\n" + other.notes).strip()
+        for s in other.sightings:
+            s.dirty = True
+        keep.sightings = sorted(keep.sightings + other.sightings, key=lambda s: s.first)[-MAX_SIGHTINGS:]
+        keep.first_seen = min(x for x in (keep.first_seen, other.first_seen) if x) if (keep.first_seen or other.first_seen) else now
+        keep.last_seen = max(keep.last_seen, other.last_seen)
+        keep.devices |= other.devices
+        keep.wearable_ids |= other.wearable_ids
+        keep.distinct = (keep.distinct | other.distinct) - {keep.gid, other.gid}
+        for gid in keep.distinct:
+            peer = self.ids.get(gid)
+            if peer:
+                peer.distinct.discard(other.gid)
+                peer.distinct.add(keep.gid)
+        if other.best_face_q > keep.best_face_q:
+            keep.best_face_q, keep.thumb = other.best_face_q, other.thumb
+        for key in other.active:
+            t = self.tracks.get(key)
+            if t:
+                t.gid = keep.gid
+        keep.active |= other.active
+        other.active = set()
+        other.status, other.merged_into, other.dirty = "merged", keep.gid, True
+        keep.dirty = True
+        self.aliases[other.gid] = keep.gid
+        del self.ids[other.gid]
+        self.merged_out.append(other)
+        log.info("identity %s merged into %s", other.label, keep.label)
+
+    def merge(self, keep_gid: int, other_gid: int, now: float | None = None) -> GlobalIdentity:
+        with self.lock:
+            keep, other = self.get(keep_gid), self.get(other_gid)
+            if keep is None or other is None:
+                raise KeyError("unknown identity")
+            if keep.gid == other.gid:
+                return keep
+            keep.distinct.discard(other.gid)
+            other.distinct.discard(keep.gid)
+            self._merge(keep, other, now or time.time())
+            return keep
+
+    def split(self, gid: int, sighting_ids: list[int], now: float | None = None) -> GlobalIdentity:
+        """Move the given sightings to a new identity (an operator says they are someone else). The two
+        identities are marked distinct so they are not linked or merged again."""
+        now = now or time.time()
+        with self.lock:
+            g = self.get(gid)
+            if g is None:
+                raise KeyError("unknown identity")
+            move = [s for s in g.sightings if s.sid in set(sighting_ids)]
+            stay = [s for s in g.sightings if s.sid not in set(sighting_ids)]
+            if not move or not stay:
+                raise ValueError("choose some, but not all, of the identity's sightings")
+            new = self._new(now)
+            new.sightings, g.sightings = move, stay
+            for s in move:
+                s.dirty = True
+            for x in (g, new):
+                sigs = [s.face_sig for s in x.sightings if s.face_sig is not None]
+                x.face_sig = _norm(np.mean(sigs, axis=0)) if sigs else None
+                x.face_obs = sum(s.face_n for s in x.sightings)
+                x.first_seen = min(s.first for s in x.sightings)
+                x.last_seen = max(s.last for s in x.sightings)
+                x.devices = {s.device_id for s in x.sightings}
+                x.dirty = True
+            new.body_sig = None
+            if g.person_id is not None and g.face_sig is None and new.face_sig is not None:
+                pass  # keep enrolment on the original
+            g.distinct.add(new.gid)
+            new.distinct.add(g.gid)
+            # live tracks on cameras whose current sighting moved follow the moved sightings
+            moved_now = {s.device_id for s in move if now - s.last < TRACK_TTL}
+            for key in list(g.active):
+                if key[0] in moved_now and not any(s.device_id == key[0] and now - s.last < TRACK_TTL for s in stay):
+                    g.active.discard(key)
+                    new.active.add(key)
+                    if key in self.tracks:
+                        self.tracks[key].gid = new.gid
+            return new
+
+    def mark_distinct(self, a: int, b: int) -> None:
+        with self.lock:
+            ga, gb = self.get(a), self.get(b)
+            if ga is None or gb is None:
+                raise KeyError("unknown identity")
+            ga.distinct.add(gb.gid)
+            gb.distinct.add(ga.gid)
+            ga.dirty = gb.dirty = True
+
+    def update(self, gid: int, **fields) -> GlobalIdentity:
+        with self.lock:
+            g = self.get(gid)
+            if g is None:
+                raise KeyError("unknown identity")
+            for k, v in fields.items():
+                if k in ("name", "notes", "person_id", "person_name"):
+                    setattr(g, k, v)
+            g.dirty = True
+            return g
+
+    def delete(self, gid: int) -> None:
+        """Forget an identity (privacy / data-subject request): its face signature is dropped too."""
+        with self.lock:
+            g = self.get(gid)
+            if g is None:
+                raise KeyError("unknown identity")
+            for key in g.active:
+                t = self.tracks.get(key)
+                if t:
+                    t.gid, t.faces, t.bodies = None, [], []
+            for peer in self.ids.values():
+                peer.distinct.discard(g.gid)
+            del self.ids[g.gid]
+            self.deleted.append(g.gid)
+
+    # ---------- housekeeping ----------
     def _expire(self, now: float) -> None:
-        for key in [k for k, t in self.tracks.items() if now - t.last_seen > 10]:
+        for key in [k for k, t in self.tracks.items() if now - t.last_seen > TRACK_TTL]:
             t = self.tracks.pop(key)
             g = self.ids.get(t.gid) if t.gid else None
             if g:
                 g.active.discard(key)
-        window = settings.reid_window_minutes * 60
-        for gid in [gid for gid, g in self.ids.items() if now - g.last_seen > window and not g.active]:
+        if len(self.ids) > 64 and (now - getattr(self, "_last_evict", 0)) > 30:
+            self._last_evict = now
+            self._evict(now)
+        elif not settings.identity_retention_days:
+            self._evict(now)
+
+    def _evict(self, now: float) -> None:
+        """Identities without a face can only be re-found by body (REID_WINDOW_MINUTES); identities with a
+        face are kept for identity_retention_days. Evicted ids stay in the database."""
+        body_window = settings.reid_window_minutes * 60
+        keep_window = settings.identity_retention_days * 86400
+        drop = []
+        for gid, g in self.ids.items():
+            if g.active or g.dirty:
+                continue
+            age = now - g.last_seen
+            if (g.face_sig is None and g.person_id is None and age > body_window) or age > keep_window:
+                drop.append(gid)
+        if len(self.ids) - len(drop) > MAX_IDENTITIES:
+            rest = sorted((g for g in self.ids.values() if g.gid not in drop and not g.active and not g.dirty),
+                          key=lambda g: g.last_seen)
+            drop += [g.gid for g in rest[:len(self.ids) - len(drop) - MAX_IDENTITIES]]
+        for gid in drop:
             del self.ids[gid]
 
     def recent(self, minutes: float = 30) -> list[dict]:
         cutoff = time.time() - minutes * 60
         with self.lock:
             return [g.to_dict() for g in sorted(self.ids.values(), key=lambda g: -g.last_seen) if g.last_seen >= cutoff]
+
+    def snapshot(self) -> list[dict]:
+        with self.lock:
+            return [g.to_dict(sightings=0) for g in self.ids.values()]
 
 
 _instance: GlobalReID | None = None

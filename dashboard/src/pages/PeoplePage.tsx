@@ -1,7 +1,7 @@
 import { DragEvent, FormEvent, useMemo, useState } from "react";
 import { ImagePlus, Search, Trash2, UserPlus, UserSquare2, X } from "lucide-react";
 import { toast } from "sonner";
-import { api, authUrl, del, EventRow, Person, timeAgo } from "@/lib/api";
+import { api, ApiError, authUrl, del, DuplicateMatch, EventRow, Person, timeAgo } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { useLive } from "@/lib/live";
@@ -22,25 +22,31 @@ function EnrollModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState(false);
+  const [dup, setDup] = useState<{ message: string; duplicates: DuplicateMatch[] } | null>(null);
   const add = (fl: FileList | null) => fl && setFiles((f) => [...f, ...Array.from(fl).filter((x) => x.type.startsWith("image/"))].slice(0, 8));
   const previews = useMemo(() => files.map((f) => URL.createObjectURL(f)), [files]);
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  async function submit(e: FormEvent | null, force = false) {
+    e?.preventDefault();
     if (!files.length) return toast.error("Add at least one face photo");
     setBusy(true);
     const fd = new FormData();
     fd.set("name", form.name); fd.set("category", form.category); fd.set("notes", form.notes);
     files.forEach((f) => fd.append("photos", f));
+    if (force) fd.set("force", "true");
     try {
       await api("/api/persons", { method: "POST", body: fd });
       toast.success(`${form.name} enrolled`, { description: `${files.length} photo(s) processed` });
-      setForm({ name: "", category: "watchlist", notes: "" }); setFiles([]); onDone(); onClose();
-    } catch (err) { toast.error("Enrolment failed", { description: (err as Error).message }); }
+      setForm({ name: "", category: "watchlist", notes: "" }); setFiles([]); setDup(null); onDone(); onClose();
+    } catch (err) {
+      const body = (err as ApiError).body as { duplicates?: DuplicateMatch[] } | undefined;
+      if ((err as ApiError).status === 409) setDup({ message: (err as Error).message, duplicates: body?.duplicates ?? [] });
+      else toast.error("Enrolment failed", { description: (err as Error).message });
+    }
     finally { setBusy(false); }
   }
   return (
-    <Modal open={open} onClose={onClose} title="Enrol a person" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" form="enroll" loading={busy}>Enrol</Button></>}>
-      <form id="enroll" onSubmit={submit} className="space-y-4">
+    <Modal open={open} onClose={onClose} title="Enrol a person" footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button>{dup ? <Button variant="danger" loading={busy} onClick={() => submit(null, true)}>Enrol anyway</Button> : <Button variant="primary" type="submit" form="enroll" loading={busy}>Enrol</Button>}</>}>
+      <form id="enroll" onSubmit={(e) => submit(e)} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Full name"><Input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Jane Doe" /></Field>
           <Field label="List"><Select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}><option value="watchlist">Watchlist (alert)</option><option value="staff">Staff</option><option value="vip">VIP</option></Select></Field>
@@ -54,6 +60,13 @@ function EnrollModal({ open, onClose, onDone }: { open: boolean; onClose: () => 
           <div className="mt-2 text-sm text-slate-300">Drop 3–5 clear face photos from different angles</div>
           <label className="mt-2 inline-block cursor-pointer text-sm text-brand hover:underline">or browse<input type="file" accept="image/*" multiple hidden onChange={(e) => add(e.target.files)} /></label>
         </div>
+        {dup && (
+          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+            <div className="font-medium">{dup.message}</div>
+            {dup.duplicates.map((d) => <div key={d.person_id}>Already enrolled: {d.name} (similarity {d.similarity.toFixed(2)})</div>)}
+            <div className="mt-1 text-amber-300/80">Change the photos, or enrol anyway if you are sure this is a different person.</div>
+          </div>
+        )}
         {files.length > 0 && (
           <div className="grid grid-cols-4 gap-2">
             {previews.map((u, i) => (
@@ -73,6 +86,7 @@ export default function PeoplePage() {
   const { user } = useAuth();
   const devices = useLive((s) => s.devices);
   const { data: persons = [], reload, loading, error } = useApi<Person[]>("/api/persons");
+  const { data: dupPairs = [] } = useApi<{ person_a: number; name_a: string; person_b: number; name_b: string; similarity: number }[]>("/api/persons/duplicates", [persons.length]);
   const [cat, setCat] = useState("all");
   const [q, setQ] = useState("");
   const [enroll, setEnroll] = useState(false);
@@ -90,6 +104,12 @@ export default function PeoplePage() {
     <div className="p-4 lg:p-6">
       <PageHeader title="People" subtitle="Face recognition gallery: watchlist, staff and VIPs" icon={<UserSquare2 size={20} />}
         actions={canOperate(user) && <Button variant="primary" onClick={() => setEnroll(true)}><UserPlus size={15} /> Enrol person</Button>} />
+      {dupPairs.length > 0 && (
+        <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+          <div className="font-medium">Possible duplicate enrolments</div>
+          {dupPairs.slice(0, 5).map((d) => <div key={`${d.person_a}-${d.person_b}`}>{d.name_a} and {d.name_b} have matching faces (similarity {d.similarity.toFixed(2)}). Remove one, or check their photos.</div>)}
+        </div>
+      )}
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <Tabs value={cat} onChange={setCat} tabs={[{ value: "all", label: "All", count: persons.length }, { value: "watchlist", label: "Watchlist", count: count("watchlist") }, { value: "staff", label: "Staff", count: count("staff") }, { value: "vip", label: "VIP", count: count("vip") }]} />
         <div className="relative w-64"><Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" /><Input className="pl-9" placeholder="Search by name" value={q} onChange={(e) => setQ(e.target.value)} /></div>
