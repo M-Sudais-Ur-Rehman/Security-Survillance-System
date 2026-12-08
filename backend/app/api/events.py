@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
@@ -20,9 +20,23 @@ router = APIRouter(prefix="/api", tags=["events"])
 def search_events(device_id: int | None = None, category: str | None = None, type: str | None = None,
                   person_id: int | None = None, alert: bool | None = None, unacknowledged: bool = False,
                   since: datetime | None = None, until: datetime | None = None, limit: int = 200,
-                  reviewable: bool = False,
+                  reviewable: bool = False, case_status: str | None = None, assigned_to: int | None = None,
+                  min_severity: str | None = None,
                   db: Session = Depends(get_db), _: User = Depends(get_current_user)):
     q = select(Event)
+    if case_status:  # comma list, e.g. "new,acknowledged,investigating" (rows from before the workflow count as new)
+        wanted = [x for x in case_status.split(",") if x]
+        legacy = Event.case_status.is_(None) | (Event.case_status == "new")
+        conds = [Event.case_status.in_([w for w in wanted if w not in ("new", "acknowledged")])]
+        if "new" in wanted:
+            conds.append(legacy & Event.acknowledged_at.is_(None))
+        if "acknowledged" in wanted:  # acked before the case workflow existed still reads as acknowledged
+            conds.append((Event.case_status == "acknowledged") | (legacy & Event.acknowledged_at.is_not(None)))
+        q = q.where(or_(*conds))
+    if assigned_to is not None:
+        q = q.where(Event.assigned_to == (assigned_to or None)) if assigned_to else q.where(Event.assigned_to.is_(None))
+    if min_severity in ("low", "medium", "high", "critical"):
+        q = q.where(Event.severity.in_(["low", "medium", "high", "critical"][["low", "medium", "high", "critical"].index(min_severity):]))
     if device_id is not None:
         q = q.where(Event.device_id == device_id)
     if category:
@@ -51,7 +65,8 @@ def acknowledge(event_id: int, bg: BackgroundTasks, db: Session = Depends(get_db
     if not ev:
         raise HTTPException(404)
     if ev.acknowledged_at is None:
-        ev.acknowledged_by, ev.acknowledged_at = user.id, datetime.now(timezone.utc)
+        from .cases import _ack
+        _ack(db, ev, user)
         db.commit()
         # Other operators' dashboards clear the alert too.
         bg.add_task(hub.broadcast, {"type": "event_ack", "event_id": ev.id, "acknowledged_at": ev.acknowledged_at.isoformat(),

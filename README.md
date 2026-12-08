@@ -14,6 +14,10 @@ interactions and anomalies, recognises enrolled faces, records footage and raise
 * **Self-improving recognition**: operators confirm or correct events, models retrain and are promoted only
   when they beat the live model on a held-out test set, with versioning and one-click rollback
   ([docs/ACTION_LEARNING.md](docs/ACTION_LEARNING.md))
+* **Alert case management**: a shared alert queue where operators acknowledge, assign, escalate (re-notifies),
+  add notes and resolve alerts with a disposition (real incident, false alarm, test, duplicate). Every step is on the
+  case timeline and in the printable incident report; reports show time to resolve and the false-alarm rate
+* **Live wall tools**: digital zoom and pan, camera tour, alarm flash on the camera that raised an alert, record all, stream restart
 * **Recording and storage**: manual recordings and automatic event clips (5 s before, 10 s after), snapshots, searchable event history
 
 The full design is in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.

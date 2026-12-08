@@ -2,7 +2,7 @@
 import { useEffect } from "react";
 import { useParams } from "react-router-dom";
 import { Printer, ShieldHalf } from "lucide-react";
-import { authUrl, fmtTs, IncidentReport } from "@/lib/api";
+import { authUrl, fmtTs, IncidentReport, DISPOSITIONS } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { sevStyle, titleCase } from "@/lib/utils";
@@ -39,7 +39,7 @@ export default function IncidentReportPage() {
         <h1 className="mt-6 text-2xl font-semibold">{titleCase(e.type)}{e.data?.name ? ` · ${e.data.name}` : ""}</h1>
         <div className="mt-1 flex items-center gap-2 text-sm">
           <span className="rounded px-2 py-0.5 text-xs font-bold uppercase text-white" style={{ background: sevStyle(e.severity).hex }}>{e.severity}</span>
-          <span className="text-slate-600">{e.alert ? (e.acknowledged_at ? "Acknowledged" : "Open alert") : "Event"}</span>
+          <span className="text-slate-600">{e.alert ? titleCase(data.case?.status ?? (e.acknowledged_at ? "acknowledged" : "open alert")) : "Event"}{data.case?.disposition ? ` · ${DISPOSITIONS.find((d) => d.value === data.case!.disposition)?.label}` : ""}</span>
         </div>
 
         <section className="mt-6 grid grid-cols-[1fr_auto] gap-6">
@@ -51,6 +51,8 @@ export default function IncidentReportPage() {
             <Row k="Tracked subject" v={e.track_id != null ? `Track #${e.track_id}` : "—"} />
             <Row k="Identified person" v={data.person ? `${data.person.name} (${data.person.category})` : "Not identified"} />
             <Row k="Acknowledged" v={e.acknowledged_at ? `${fmtTs(e.acknowledged_at)} by ${data.acknowledged_by ?? "unknown"}` : "Not acknowledged"} />
+            {e.alert && <Row k="Assigned to" v={data.case?.assignee ?? "Unassigned"} />}
+            {data.case?.resolved_at && <Row k="Resolved" v={`${fmtTs(data.case.resolved_at)} · ${DISPOSITIONS.find((d) => d.value === data.case!.disposition)?.label ?? "closed"}`} />}
             <Row k="Operator review" v={e.data?.feedback ? (e.data.feedback.correct ? "Confirmed correct" : `Corrected to "${titleCase(e.data.feedback.label ?? "")}"`) : "Not reviewed"} />
             <Row k="Video evidence" v={data.recording ? `Recording #${data.recording.id}, ${fmtTs(data.recording.started_at)}, ${data.recording.frames} frames` : "None"} />
           </tbody></table>
@@ -69,7 +71,10 @@ export default function IncidentReportPage() {
           <h2 className="mb-2 text-sm font-bold uppercase tracking-wider text-slate-700">Handling history</h2>
           <ul className="text-sm">
             <li className="border-b border-slate-200 py-1"><span className="font-mono text-xs">{fmtTs(e.ts)}</span> · detected automatically</li>
-            {data.history.map((h, i) => <li key={i} className="border-b border-slate-200 py-1"><span className="font-mono text-xs">{fmtTs(h.ts)}</span> · {h.action.replace("event.", "")} by {h.username ?? "unknown"}</li>)}
+            {(data.case?.activity?.length ? data.case.activity.map((a, i) => (
+              <li key={i} className="border-b border-slate-200 py-1"><span className="font-mono text-xs">{fmtTs(a.ts)}</span> · <b>{a.username ?? "system"}</b> {a.kind === "escalate" ? `escalated ${a.data.from} → ${a.data.to}` : a.kind === "assign" ? (a.data.assignee ? `assigned to ${a.data.assignee}` : "unassigned") : a.kind === "resolve" ? `resolved (${DISPOSITIONS.find((d) => d.value === a.data.disposition)?.label ?? "closed"})` : a.kind === "note" ? "note" : a.kind === "ack" ? "acknowledged" : a.kind}
+                {a.text && !["ack"].includes(a.kind) && !(a.kind === "assign" && a.text.startsWith("Assigned to")) && a.text !== "Reopened" && <div className="mt-0.5 whitespace-pre-wrap pl-4 text-slate-700">“{a.text}”</div>}</li>
+            )) : data.history.map((h, i) => <li key={i} className="border-b border-slate-200 py-1"><span className="font-mono text-xs">{fmtTs(h.ts)}</span> · {h.action.replace("event.", "")} by {h.username ?? "unknown"}</li>))}
           </ul>
         </section>
 

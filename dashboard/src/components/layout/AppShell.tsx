@@ -72,7 +72,9 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
   const events = useLive((s) => s.events);
   const online = useLive((s) => s.online);
   const devices = useLive((s) => s.devices);
-  const openAlerts = useMemo(() => events.filter((e) => e.alert && !e.acknowledged_at).length, [events]);
+  const counts = useLive((s) => s.counts);
+  const localOpen = useMemo(() => events.filter((e) => e.alert && !e.acknowledged_at).length, [events]);
+  const openAlerts = counts?.unacknowledged ?? localOpen; // server truth; local count until it loads
   return (
     <>
       {mobileOpen && <div className="fixed inset-0 z-40 bg-black/60 lg:hidden" onClick={closeMobile} />}
@@ -112,7 +114,7 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
                         <i.icon size={18} className={isActive ? "text-brand" : ""} />
                         {!collapsed && <span className="flex-1">{i.label}</span>}
                         {i.to === "/alerts" && openAlerts > 0 && (
-                          <span className={cn("rounded-full bg-red-500 px-1.5 text-[10px] font-bold leading-[18px] text-white", collapsed && "absolute right-1 top-0.5")}>{openAlerts}</span>
+                          <span key={openAlerts} className={cn("rounded-full bg-red-500 px-1.5 text-[10px] font-bold leading-[18px] text-white shadow-[0_0_12px_-2px_rgba(239,68,68,.8)] animate-pop-in", collapsed && "absolute right-1 top-0.5")}>{openAlerts > 999 ? "999+" : openAlerts}</span>
                         )}
                         {i.to === "/devices" && !collapsed && <span className="text-[11px] text-slate-500">{online.size}/{devices.length}</span>}
                       </>
@@ -210,7 +212,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <WifiOff size={13} /> Connection to the server lost. Reconnecting automatically…
           </div>
         )}
-        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none print:overflow-visible">{children}</main>
+        <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto focus:outline-none print:overflow-visible"><div key={loc.pathname} className="animate-page-in">{children}</div></main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>

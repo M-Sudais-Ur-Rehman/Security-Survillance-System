@@ -16,7 +16,7 @@ from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import audit, notify  # noqa: F401  (registers audit_log / user_notify tables)
-from .api import actions, auth, devices, events, identities, persons, recordings, reports, sensors
+from .api import actions, auth, cases, devices, events, identities, persons, recordings, reports, sensors
 from .config import settings
 from .db import Base, SessionLocal, engine, ensure_columns
 from .models import User
@@ -67,7 +67,7 @@ app.add_middleware(audit.AuditMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
-for r in (actions.router, auth.router, devices.info_router, devices.router, events.router, identities.router,
+for r in (actions.router, auth.router, cases.router, devices.info_router, devices.router, events.router, identities.router,
           persons.router,
           recordings.router, reports.router, sensors.router, sensor.router, dashboard.router):
     app.include_router(r)

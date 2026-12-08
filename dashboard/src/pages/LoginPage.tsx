@@ -29,6 +29,17 @@ export default function LoginPage() {
       <div className="relative hidden flex-1 overflow-hidden border-r border-line lg:flex">
         <div className="absolute inset-0 bg-[radial-gradient(800px_500px_at_20%_20%,rgba(34,211,238,.18),transparent_60%),radial-gradient(700px_500px_at_90%_90%,rgba(139,92,246,.16),transparent_60%)]" />
         <div className="absolute inset-0 opacity-[.07]" style={{ backgroundImage: "linear-gradient(#94a3b8 1px,transparent 1px),linear-gradient(90deg,#94a3b8 1px,transparent 1px)", backgroundSize: "44px 44px" }} />
+        {/* radar sweep: decorative, hidden from assistive tech */}
+        <div aria-hidden className="pointer-events-none absolute -right-40 top-1/2 h-[560px] w-[560px] -translate-y-1/2 opacity-60">
+          {[1, 0.75, 0.5, 0.25].map((k) => <div key={k} className="absolute rounded-full border border-brand/20" style={{ inset: `${(1 - k) * 50}%` }} />)}
+          <div className="absolute inset-0 rounded-full animate-sweep" style={{ background: "conic-gradient(from 0deg, rgba(34,211,238,.35), rgba(34,211,238,0) 22%, transparent 100%)" }} />
+          <div className="absolute left-1/2 top-0 h-full w-px bg-brand/15" /><div className="absolute left-0 top-1/2 h-px w-full bg-brand/15" />
+          {[[30, 38, "#22d3ee"], [62, 24, "#fbbf24"], [44, 70, "#ef4444"], [72, 58, "#a78bfa"]].map(([x, y, c], i) => (
+            <span key={i} className="absolute h-2 w-2 rounded-full" style={{ left: `${x}%`, top: `${y}%`, background: c as string, boxShadow: `0 0 12px ${c}` }}>
+              <span className="absolute inset-0 animate-ping rounded-full" style={{ background: c as string, animationDelay: `${i * 0.6}s` }} />
+            </span>
+          ))}
+        </div>
         <div className="relative z-10 flex w-full flex-col justify-between p-12">
           <div className="flex items-center gap-3">
             <div className="grid h-11 w-11 place-items-center rounded-xl bg-gradient-to-br from-brand-400 to-blue-600 text-slate-950 shadow-glow"><ShieldHalf size={24} strokeWidth={2.4} /></div>
@@ -43,8 +54,8 @@ export default function LoginPage() {
             </h1>
             <p className="mt-4 text-slate-400">Multi-sensor surveillance with on-premise AI. Live video analytics, motion sensing and location intelligence, fused into a single operational picture.</p>
             <div className="mt-10 space-y-5">
-              {FEATURES.map((f) => (
-                <div key={f.title} className="flex gap-4">
+              {FEATURES.map((f, i) => (
+                <div key={f.title} className="flex gap-4 animate-rise" style={{ animationDelay: `${150 + i * 120}ms` }}>
                   <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg border border-brand/20 bg-brand/10 text-brand"><f.icon size={19} /></div>
                   <div><div className="font-medium text-slate-100">{f.title}</div><div className="text-sm text-slate-400">{f.text}</div></div>
                 </div>

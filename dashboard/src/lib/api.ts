@@ -21,7 +21,27 @@ export interface EventRow {
   track_id: number | null; person_id: number | null; confidence: number | null; lat: number | null; lon: number | null;
   data: Record<string, unknown> & { task?: string; window_file?: string; feedback?: EventFeedback; name?: string };
   snapshot_path: string | null; recording_id: number | null; alert: boolean; acknowledged_at: string | null;
+  /** alert case workflow */
+  case_status?: CaseStatus | null; assigned_to?: number | null; resolved_at?: string | null; disposition?: Disposition | null; acknowledged_by?: number | null;
 }
+export type CaseStatus = "new" | "acknowledged" | "investigating" | "resolved";
+export type Disposition = "true_alarm" | "false_alarm" | "test" | "duplicate" | "other";
+export const DISPOSITIONS: { value: Disposition; label: string; hint: string }[] = [
+  { value: "true_alarm", label: "Real incident", hint: "Something actually happened and was handled" },
+  { value: "false_alarm", label: "False alarm", hint: "Detection was wrong; counts toward the false-alarm rate" },
+  { value: "test", label: "Test / drill", hint: "Triggered on purpose" },
+  { value: "duplicate", label: "Duplicate", hint: "Same incident as another alert" },
+  { value: "other", label: "Other", hint: "Closed for another reason" },
+];
+export interface Activity { id: number; ts: string; user_id: number | null; username: string | null; kind: string; text: string; data: Record<string, unknown> }
+export interface DirectoryUser { id: number; username: string; role: Role }
+export interface QueueCounts {
+  active: number; unacknowledged: number; investigating: number; mine: number; unassigned: number; critical_unacknowledged: number;
+  by_severity: Record<string, number>; resolved_24h: number; alerts_24h: number; mtta_24h_seconds: number | null; oldest_unacknowledged: string | null;
+}
+/** Case status, also for rows created before the workflow existed. */
+export const caseOf = (e: Pick<EventRow, "case_status" | "acknowledged_at">): CaseStatus =>
+  (e.case_status && e.case_status !== "new" ? e.case_status : e.acknowledged_at ? "acknowledged" : "new");
 export interface Recording { id: number; device_id: number; started_at: string; ended_at: string | null; trigger: string; frames: number }
 export interface Person { id: number; name: string; category: string; notes: string; face_count: number }
 export interface Rule { id: number; name: string; kind: string; target: string; device_id: number | null; severity: string; record_clip: boolean; enabled: boolean }
@@ -98,7 +118,7 @@ export function timeAgo(s: string | Date) {
 // ---- reports & audit ----
 export interface ReportSummary {
   since: string; until: string;
-  totals: { events: number; alerts: number; acknowledged: number; ack_rate: number | null; mtta_seconds: number | null; median_tta_seconds: number | null; recordings: number; recorded_seconds: number };
+  totals: { events: number; alerts: number; acknowledged: number; resolved?: number; false_alarms?: number; false_alarm_rate?: number | null; mttr_seconds?: number | null; ack_rate: number | null; mtta_seconds: number | null; median_tta_seconds: number | null; recordings: number; recorded_seconds: number };
   by_day: { day: string; events: number; alerts: number }[];
   heatmap: number[][];
   by_type: { category: string; type: string; count: number }[];
@@ -112,6 +132,7 @@ export interface IncidentReport {
   event: EventRow; device: { id: number; name: string } | null; person: { id: number; name: string; category: string } | null;
   acknowledged_by: string | null; recording: { id: number; started_at: string; ended_at: string | null; frames: number } | null;
   related: EventRow[]; history: { ts: string; username: string | null; action: string }[];
+  case?: { status: CaseStatus; disposition: Disposition | null; resolved_at: string | null; assignee: string | null; activity: Omit<Activity, "id" | "user_id">[] };
 }
 export const fmtDuration = (sec: number | null | undefined) => {
   if (sec == null) return "—";

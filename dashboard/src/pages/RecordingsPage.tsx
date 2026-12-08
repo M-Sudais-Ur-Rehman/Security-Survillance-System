@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Clock, Download, Film, Filter, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { authUrl, del, EventRow, fmtTs, parseTs, Recording, timeAgo } from "@/lib/api";
 import { isAdmin, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
-import { useLive } from "@/lib/live";
+import { go, useLive } from "@/lib/live";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
 import { Badge, Button, ErrorState, Card, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs } from "@/components/ui";
 import EventItem from "@/components/EventItem";
@@ -35,6 +36,12 @@ export default function RecordingsPage() {
   const { data: rows = [], reload, loading, error } = useApi<Recording[]>(`/api/recordings?${q}`);
   const { data: linked = [] } = useApi<EventRow[]>(playing ? `/api/events?device_id=${playing.device_id}&since=${encodeURIComponent(new Date(parseTs(playing.started_at).getTime() - 15000).toISOString())}${playing.ended_at ? `&until=${encodeURIComponent(new Date(parseTs(playing.ended_at).getTime() + 5000).toISOString())}` : ""}&limit=50` : null, [playing?.id]);
   const name = (id: number) => devices.find((d) => d.id === id)?.name ?? `Device ${id}`;
+  const [params, setParams] = useSearchParams(); // ?play=<id> from an alert's "Open clip"
+  useEffect(() => {
+    const want = Number(params.get("play"));
+    const r = want && rows.find((x) => x.id === want);
+    if (r) { setPlaying(r); params.delete("play"); setParams(params, { replace: true }); }
+  }, [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
   const totalSec = rows.reduce((n, r) => n + (dur(r) ?? 0), 0);
 
   async function remove(r: Recording) {
@@ -101,7 +108,7 @@ export default function RecordingsPage() {
               <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-500">Events in this clip</div>
               <div className={cn("max-h-80 space-y-0.5 overflow-y-auto")}>
                 {linked.length === 0 && <div className="text-sm text-slate-500">No events recorded in this window.</div>}
-                {linked.map((e) => <EventItem key={e.id} e={e} compact deviceName={name(playing.device_id)} onClick={() => (window.location.href = `/alerts?event=${e.id}`)} />)}
+                {linked.map((e) => <EventItem key={e.id} e={e} compact deviceName={name(playing.device_id)} onClick={() => go(`/alerts?event=${e.id}`)} />)}
               </div>
               <div className="mt-4 space-y-1 text-xs text-slate-500">
                 <div>Trigger: {titleCase(playing.trigger)}</div><div>Duration: {fmtDur(dur(playing))}</div><div>Frames: {playing.frames}</div>
