@@ -26,7 +26,7 @@ Two identities seen together in one frame are recorded as different people and a
 
 | Kind | What it means | Alert |
 |---|---|---|
-| `duplicate_id` | Two IDs with similar face signatures (>= `IDENTITY_DUPLICATE_THRESHOLD`, 0.42). Queued for review. | no |
+| `duplicate_id` | Two IDs with similar face signatures (>= `IDENTITY_DUPLICATE_THRESHOLD`, 0.45). Queued for review. | no |
 | `auto_merged` | Similarity >= `IDENTITY_AUTOMERGE_THRESHOLD` (0.60), or the same enrolled person under two IDs: merged automatically, logged. | no |
 | `identity_clash` | The same enrolled person recognised twice in one frame (look-alike, misidentification, photo held up). | high |
 | `simultaneous` | One identity on two cameras at once that are more than `IDENTITY_OVERLAP_M` (40 m) apart. Cameras without a GPS position give a low-severity `simultaneous_unverified` event instead. | high |
@@ -63,3 +63,19 @@ the live thresholds and TAR at FAR 0.1%), and an identity-assignment simulation 
 person with 4+ photos walks past 6 cameras: identification accuracy, B-cubed precision/recall/F1,
 IDs per person, false merges, and how many duplicate IDs the scan merged or flagged correctly.
 Results go to `backend/benchmarks/identity_results.json`.
+
+### Results (research PC, RX 6600 DirectML, 2026-12-09)
+
+| Measure | Result |
+|---|---|
+| LFW verification, 10-fold (ArcFace R50 buffalo_l) | **99.47% ± 0.31%** |
+| LFW accuracy at the live match threshold 0.40 | 99.12% |
+| TAR at FAR 0.1% | 98.97% |
+| Identity assignment, 608 people / 3221 sightings / 6 cameras | **99.91%** identification accuracy, B-cubed F1 0.999 |
+| IDs holding two different people | 0 |
+| IDs per person after the duplicate scan | 1.005 |
+| Auto-merges correct | 1 / 1 |
+
+Genuine-pair similarity 5th percentile 0.503, impostor 99th percentile 0.142. At the first
+review threshold (0.42) 3 of 6 "possible duplicate" flags were wrong, so it was raised to 0.45.
+Runtime 6 min at ~37 images/s.
