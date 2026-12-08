@@ -123,3 +123,43 @@ def test_build_cache_and_train_with_gate(tmp_path):
     assert r.returncode == 2
     assert "FAILED" in (out / "action" / "report.md").read_text()
     assert len(reg.versions()) == n_before
+
+
+def skeleton_text(frames: int, bodies: int, rng) -> str:
+    """A .skeleton file in the NTU release format (colorX/colorY are the 6th/7th joint values)."""
+    lines = [str(frames)]
+    for f in range(frames):
+        lines.append(str(bodies))
+        for b in range(bodies):
+            lines.append(f"7205{b} 0 1 1 1 1 0 0.1 0.1 2")
+            lines.append("25")
+            for j in range(25):
+                cx, cy = 900 + 300 * b + 10 * j + f, 300 + 25 * j
+                lines.append(f"0.1 0.2 3.0 250 200 {cx} {cy} 1 0 0 0 2")
+    return "\n".join(lines) + "\n"
+
+
+def test_ntu_raw_zip_to_cache(tmp_path):
+    import zipfile
+
+    from training.actions import ntu_raw
+
+    rng = np.random.default_rng(0)
+    z = tmp_path / "nturgbd_skeletons_s001_to_s017.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        for pid, a, bodies in ((1, 43, 1), (3, 43, 1), (1, 52, 2), (3, 52, 2)):
+            zf.writestr(f"nturgb+d_skeletons/S001C001P{pid:03d}R001A{a:03d}.skeleton",
+                        skeleton_text(40, bodies, rng))
+        zf.writestr("nturgb+d_skeletons/S001C001P002R001A050.skeleton", "0\n")  # empty file in the release
+    data = ntu_raw.load([z])
+    assert sorted(data["split"]["xsub_train"]) == ["S001C001P001R001A043", "S001C001P001R001A052",
+                                                    "S001C001P002R001A050"]
+    annos = list(data["annotations"])
+    assert len(annos) == 4 and list(data["annotations"])  # re-iterable
+    a = next(x for x in annos if x["frame_dir"] == "S001C001P001R001A052")
+    assert a["keypoint"].shape == (2, 40, 17, 2) and a["label"] == 51
+    assert a["keypoint"][0, 0, 5, 0] in (900 + 40, 1200 + 40) and a["keypoint_score"][0, 0, 5] > 0.9  # left shoulder = Kinect 4
+    acts = list(skeletons.iter_windows("ntu120", data, "action"))
+    pairs = list(skeletons.iter_windows("ntu120", data, "interaction"))
+    assert {l for _, l, *_ in acts} == {"falling"} and {l for _, l, *_ in pairs} == {"pushing"}
+    assert {s for _, _, s, *_ in acts} == {"train", "test"}

@@ -6,6 +6,8 @@
   python -m training.actions.build_cache --dataset ucf101 --pkl D:/datasets/skeleton/ucf101_2d.pkl
   python -m training.actions.build_cache --dataset k400 --pkl D:/datasets/skeleton/k400_2d.pkl \
          --kpfiles D:/datasets/skeleton/kpfiles --classes D:/datasets/skeleton/kinetics_400_labels.txt
+  python -m training.actions.build_cache --dataset ntu120 --raw nturgbd_skeletons_s001_to_s017.zip \
+         --raw nturgbd_skeletons_s018_to_s032.zip                   # raw Kinect release, read from the zips
   python -m training.actions.build_cache --dataset local          # our own recordings / reviewed events
 
 Both tasks (action = one person, interaction = two people) are built unless --task is given. NTU120
@@ -30,6 +32,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True, choices=["ntu60", "ntu120", "hmdb51", "ucf101", "k400", "local"])
     ap.add_argument("--pkl", type=Path, help="the dataset's 2-D skeleton pickle")
+    ap.add_argument("--raw", type=Path, action="append",
+                    help="NTU raw Kinect skeleton zip or folder (repeat for both release zips), instead of --pkl")
     ap.add_argument("--task", choices=["action", "interaction"])
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--windows-per-clip", type=int, default=3)
@@ -43,7 +47,13 @@ def main() -> None:
 
     tasks = [args.task] if args.task else ["action", "interaction"]
     data = None
-    if args.dataset != "local":
+    if args.raw:
+        if not args.dataset.startswith("ntu"):
+            raise SystemExit("--raw is for the NTU skeleton zips")
+        from training.actions import ntu_raw
+
+        data = ntu_raw.load(args.raw, ntu60=args.dataset == "ntu60")
+    elif args.dataset != "local":
         if not args.pkl or not args.pkl.exists():
             raise SystemExit(f"--pkl not found: {args.pkl}")
         data = skeletons.load_pickle(args.pkl)
