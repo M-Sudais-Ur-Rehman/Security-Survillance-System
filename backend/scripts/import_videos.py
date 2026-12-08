@@ -31,12 +31,16 @@ VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".mpg", ".mpeg", ".wmv"}
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".bmp"}
 
 # preset -> (task, [(regex on the path relative to --root, label)], first match wins)
+from training.actions.sources import HMDB51  # noqa: E402  (class -> (task, label), shared with skeleton import)
+
+
+def _hmdb(task: str) -> list[tuple[str, str]]:
+    return [(rf"(^|/){re.escape(cls)}/", lab) for cls, (t, lab) in HMDB51.items() if t == task]
+
+
 PRESETS = {
-    "hmdb51": ("action", [(r"(^|/)sit/", "sitting"), (r"(^|/)stand/", "standing"), (r"(^|/)walk/", "walking"),
-                          (r"(^|/)run/", "running"), (r"(^|/)fall_floor/", "falling"), (r"(^|/)punch/", "punching"),
-                          (r"(^|/)kick/", "kicking")]),
-    "hmdb51-interaction": ("interaction", [(r"(^|/)hug/", "hug"), (r"(^|/)shake_hands/", "handshake"),
-                                           (r"(^|/)punch/", "fighting"), (r"(^|/)kick/", "fighting")]),
+    "hmdb51": ("action", _hmdb("action")),
+    "hmdb51-interaction": ("interaction", _hmdb("interaction")),
     "hockey": ("interaction", [(r"(^|/)fi[^/]*$", "fighting"), (r"(^|/)no[^/]*$", "no_interaction")]),
     "rwf2000": ("interaction", [(r"(^|/)nonfight/", "no_interaction"), (r"(^|/)fight/", "fighting")]),
     "le2i": ("action", []),  # per-frame labels from Annotation_files (see le2i_labels)

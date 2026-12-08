@@ -14,7 +14,7 @@ import MapView from "@/components/MapView";
 const CATEGORIES = ["person", "action", "anomaly", "interaction", "imu", "geofence", "gps", "fusion", "system"];
 type Status = "open" | "acked" | "alerts" | "all";
 const REVIEWABLE = new Set(["action", "interaction", "anomaly", "imu", "fusion"]);
-const SENSOR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall", "false_alarm"];
+const SENSOR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall", "cycling", "picking_up", "getting_up", "false_alarm"];
 
 function Feedback({ ev, onDone }: { ev: EventRow; onDone: (e: EventRow) => void }) {
   const { data: labels } = useApi<LabelSet>("/api/actions/labels");

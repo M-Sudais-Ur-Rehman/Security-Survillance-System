@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from ..config import settings
 from ..db import SessionLocal
+from ..ml.learning.taxonomy import default_alerts
 from ..ml.learning.windows import save_window
 from ..ml.types import DetectedEvent
 from ..models import AlertRule, Event
@@ -21,6 +22,7 @@ SEVERITY_ORDER = ["low", "medium", "high", "critical"]
 
 # Built-in defaults so the system is useful before any rules are configured
 DEFAULT_ALERTS = {
+    **default_alerts(),  # learned action / interaction classes (app/ml/learning/taxonomy.py)
     ("anomaly", "fall"): "critical",
     ("imu", "fall"): "critical",
     ("imu", "fall_no_recovery"): "critical",

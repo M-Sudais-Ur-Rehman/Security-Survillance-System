@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from app.ml.imu_signal import LABELS
 from training.imu.datasets import load_kuhar, load_local, load_mobiact, load_sisfall, load_uci_har, load_wisdm
 from training.imu.windows import augment, build
 
@@ -90,4 +91,4 @@ def test_train_smoke_and_onnx(tmp_path):
     from app.ml.har import OnnxHAR
     m = OnnxHAR(out / "har_tcn.onnx")
     p = m.predict(np.zeros((8, 128), np.float32))
-    assert p.shape == (9,) and abs(p.sum() - 1) < 1e-4
+    assert p.shape == (len(LABELS),) and abs(p.sum() - 1) < 1e-4

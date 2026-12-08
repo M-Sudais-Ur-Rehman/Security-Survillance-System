@@ -68,8 +68,10 @@ class Settings(BaseSettings):
     server_scheme: str = "https"
 
     # Learned action classifier + human-in-the-loop retraining (app/ml/learning/)
-    action_labels: str = "standing,walking,running,sitting,lying,falling,hands_up,punching,kicking"
-    interaction_labels: str = "no_interaction,talking,handshake,hug,pushing,fighting"
+    # Labels operators can record / pick when correcting events. Default: every class in
+    # app/ml/learning/taxonomy.py. A comma list here restricts it (the old 9 + 6 labels still work).
+    action_labels: str = ""
+    interaction_labels: str = ""
     action_model_archs: str = "gbm,stgcn"  # candidates trained on every retrain; the best on the holdout set wins
     action_device: str = "auto"  # where ST-GCN trains / runs: auto | cpu | cuda:0
     stgcn_epochs: int = 80
@@ -78,6 +80,7 @@ class Settings(BaseSettings):
     action_auto_retrain_after: int = 25  # retrain after this many new human-labelled samples (0 = off)
     action_retrain_hours: float = 0.0  # also retrain on a timer if there is new data (0 = off)
     action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted
+    action_min_accuracy: float = 0.90  # ...and its holdout accuracy must reach this (0 = no floor)
     action_pseudo_label_conf: float = 0.0  # >0 (e.g. 0.95) saves very confident live predictions as low-weight samples
 
     # Hardware for the wearable HAR ONNX model: auto (= CPU, it is tiny) | cpu | dml | rocm | cuda
@@ -125,6 +128,10 @@ class Settings(BaseSettings):
 
     def labels_for(self, task: str) -> list[str]:
         raw = self.action_labels if task == "action" else self.interaction_labels
+        if not raw.strip():
+            from .ml.learning.taxonomy import labels
+
+            return labels(task)
         return [a.strip() for a in raw.split(",") if a.strip()]
 
     @property

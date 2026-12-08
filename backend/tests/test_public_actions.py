@@ -1,0 +1,125 @@
+"""Public skeleton datasets -> cache -> training with the 90 % accuracy gate (small synthetic pickles)."""
+import pickle
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from app.ml.learning import taxonomy
+from training.actions import skeletons, sources
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+# a standing COCO-17 skeleton (pixels), roughly 300 px tall
+BASE = np.array([[0, -150], [-8, -158], [8, -158], [-16, -152], [16, -152], [-35, -110], [35, -110],
+                 [-45, -60], [45, -60], [-50, -15], [50, -15], [-22, 0], [22, 0], [-24, 75], [24, 75],
+                 [-25, 150], [25, 150]], np.float32)
+
+
+def person(kind: str, T: int, x0: float, rng) -> np.ndarray:
+    """[T,17,2] sequences whose motion depends on the class, so a model can separate them."""
+    t = np.arange(T) / 30.0
+    seq = np.repeat(BASE[None], T, 0).copy()
+    if kind == "wave":  # right wrist waves above the head
+        seq[:, 10, 1] = -200 + 0 * t
+        seq[:, 10, 0] = 50 + 40 * np.sin(2 * np.pi * 2 * t)
+    elif kind == "fall":  # the body rotates to horizontal and drops
+        ang = np.clip(t / 1.5, 0, 1) * (np.pi / 2)
+        c, s = np.cos(ang)[:, None], np.sin(ang)[:, None]
+        x, y = seq[..., 0], seq[..., 1] - 150
+        seq[..., 0], seq[..., 1] = c * x - s * y, s * x + c * y + 150
+    elif kind == "kick":
+        seq[:, 16, 0] = 25 + 80 * np.abs(np.sin(2 * np.pi * 1.5 * t))
+        seq[:, 16, 1] = 150 - 120 * np.abs(np.sin(2 * np.pi * 1.5 * t))
+    elif kind == "walk":
+        seq[..., 0] += 60 * t[:, None]
+        seq[:, 15, 0] += 20 * np.sin(2 * np.pi * t)
+        seq[:, 16, 0] -= 20 * np.sin(2 * np.pi * t)
+    seq[..., 0] += x0
+    seq[..., 1] += 300
+    return seq + rng.normal(0, 1.5, seq.shape).astype(np.float32)
+
+
+def fake_ntu(path: Path, clips_per_class: int = 12) -> None:
+    """NTU-style pickle: A23 waving, A43 falling, A24 kicking (1 person), A51 kicking (2 people), A60 apart."""
+    rng = np.random.default_rng(0)
+    annos, train, val = [], [], []
+    for a, kind, m in ((23, "wave", 1), (43, "fall", 1), (24, "kick", 1), (51, "kick", 2), (60, "walk", 2)):
+        for k in range(clips_per_class):
+            pid = 1 + k % 6
+            fd = f"S001C001P{pid:03d}R001A{a:03d}_{k}"
+            T = 75
+            kp = np.stack([person(kind, T, 300 + 250 * j, rng) for j in range(m)])
+            if m == 2 and kind == "walk":
+                kp[1, :, :, 0] += np.linspace(0, 200, T)[:, None]
+            annos.append({"frame_dir": fd, "label": a - 1, "total_frames": T, "img_shape": (1080, 1920),
+                          "original_shape": (1080, 1920), "keypoint": kp,
+                          "keypoint_score": np.full(kp.shape[:3], 0.9, np.float32)})
+            (val if pid >= 5 else train).append(fd)
+    with open(path, "wb") as f:
+        pickle.dump({"split": {"xsub_train": train, "xsub_val": val}, "annotations": annos}, f)
+
+
+def test_taxonomy_maps_only_known_labels():
+    for name, table in sources.DATASETS.items():
+        for key, (task, label) in table.items():
+            assert label in taxonomy.labels(task), (name, key, label)
+    assert len(sources.NTU) == 120
+    assert len(taxonomy.labels("action")) >= 30 and len(taxonomy.labels("interaction")) >= 20
+    alerts = taxonomy.default_alerts()
+    assert alerts[("interaction", "knife_threat")] == "critical"
+    assert ("action", "punching") not in alerts  # legacy label alerting is unchanged (rules false alarms)
+
+
+def test_windows_follow_live_format(tmp_path):
+    fake_ntu(tmp_path / "ntu.pkl", 3)
+    data = skeletons.load_pickle(tmp_path / "ntu.pkl")
+    acts = list(skeletons.iter_windows("ntu120", data, "action", windows_per_clip=2))
+    assert {lab for _, lab, *_ in acts} == {"waving", "falling", "kicking"}
+    w, _, split, group, _ = acts[0]
+    assert w["kp"].shape[1:] == (1, 17, 3) and w["bbox"].shape[1:] == (1, 4)
+    assert group.startswith("ntu120:P") and split in ("train", "test")
+    pairs = list(skeletons.iter_windows("ntu120", data, "interaction"))
+    assert {lab for _, lab, *_ in pairs} == {"fighting", "walking_apart"}
+    assert pairs[0][0]["kp"].shape[1] == 2
+    neg = skeletons.synthetic_pairs([a[0] for a in acts], 4, np.random.default_rng(0))
+    assert len(neg) == 4 and neg[0]["kp"].shape[1] == 2
+
+
+def test_build_cache_and_train_with_gate(tmp_path):
+    fake_ntu(tmp_path / "ntu.pkl")
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    r = subprocess.run([sys.executable, "-m", "training.actions.build_cache", "--dataset", "ntu120", "--pkl",
+                        str(tmp_path / "ntu.pkl"), "--cache", str(cache), "--neg-pairs", "40"],
+                       cwd=BACKEND, capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    z = np.load(cache / "ntu120_action.npz")
+    assert z["X"].shape[1:] == (5, 32, 17, 1) and z["X"].dtype == np.float16
+    zi = np.load(cache / "ntu120_interaction.npz")
+    assert "no_interaction" in set(zi["label"].tolist())
+
+    args = [sys.executable, "-m", "training.actions.train", "--task", "action", "--cache", str(cache), "--out",
+            str(out), "--device", "cpu", "--width", "small", "--epochs", "6", "--batch", "16", "--min-train", "5",
+            "--min-test", "2", "--patience", "0"]
+    r = subprocess.run(args + ["--min-accuracy", "0.5"], cwd=BACKEND, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    report = (out / "action" / "report.md").read_text()
+    assert "PASSED" in report and "waving" in report
+    from app.ml.learning.registry import get_registry
+
+    reg = get_registry("action")
+    v = reg.versions()[-1]
+    assert v["holdout_kind"] == "public test split" and set(v["classes"]) == {"waving", "falling", "kicking"}
+    assert reg.active_version() != v["version"]  # registered but not live without --activate
+    clf = reg.load(v["version"])
+    assert clf.predict_proba([skeletons.to_window(person("wave", 60, 300, np.random.default_rng(1))[None],
+                                                  np.full((1, 60, 17), 0.9, np.float32), 0, 60, 30.0)]).shape == (1, 3)
+
+    # an impossible gate: nothing registered, exit code 2
+    n_before = len(reg.versions())
+    r = subprocess.run(args + ["--min-accuracy", "1.01", "--resume"], cwd=BACKEND, capture_output=True, text=True,
+                       timeout=600)
+    assert r.returncode == 2
+    assert "FAILED" in (out / "action" / "report.md").read_text()
+    assert len(reg.versions()) == n_before
