@@ -100,7 +100,7 @@ def test_build_cache_and_train_with_gate(tmp_path):
     assert "no_interaction" in set(zi["label"].tolist())
 
     args = [sys.executable, "-m", "training.actions.train", "--task", "action", "--cache", str(cache), "--out",
-            str(out), "--device", "cpu", "--width", "small", "--epochs", "6", "--batch", "16", "--min-train", "5",
+            str(out), "--device", "cpu", "--width", "small", "--epochs", "20", "--batch", "16", "--min-train", "5",
             "--min-test", "2", "--patience", "0"]
     r = subprocess.run(args + ["--min-accuracy", "0.5"], cwd=BACKEND, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
@@ -201,3 +201,14 @@ def test_merge_and_keep(tmp_path):
     assert meta["merges"] == {"kicking": "punching"} and "falling" in meta["classes"]  # protected from pruning
     assert "kicking" not in meta["metrics"]["per_class"] and len(meta["rounds"]) >= 1
     assert "Round 0" in (out / "action" / "report.md").read_text()
+
+
+def test_validation_split_covers_every_class():
+    from training.actions.train import _split_synthetic, is_val_group
+
+    groups = np.array(["ntu:P001"] * 5 + ["ntu:P002"] * 5 + ["ntu:P003"] * 5 + ["ntu:synthetic"] * 30)
+    labels = np.array(["hug"] * 5 + ["hug"] * 5 + ["fall"] * 5 + ["no_interaction"] * 30)
+    groups = _split_synthetic(groups, np.array([f"c{i}" for i in range(45)]))
+    val = is_val_group(groups, 0.1, labels)
+    for c in ("hug", "no_interaction"):
+        assert val[labels == c].any() and not val[labels == c].all(), c

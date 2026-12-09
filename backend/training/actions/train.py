@@ -59,6 +59,12 @@ def save_atomic(obj, path: Path) -> None:
 
 
 # ---------------------------------------------------------------- data
+def _split_synthetic(groups: np.ndarray, clips: np.ndarray) -> np.ndarray:
+    """Synthetic no-interaction pairs were cached under one shared group; give each its own."""
+    syn = np.char.endswith(groups, ":synthetic")
+    return np.where(syn, np.char.add(np.char.add(groups, ":"), clips), groups)
+
+
 def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np.ndarray]:
     parts = []
     for f in sorted(cache.glob(f"*_{task}.npz")):
@@ -68,7 +74,8 @@ def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np
         with np.load(f) as z:
             n = len(z["label"])
             parts.append({"X": z["X"], "label": z["label"].astype(str), "split": z["split"].astype(str),
-                          "group": z["group"].astype(str), "source": np.full(n, src)})
+                          "group": _split_synthetic(z["group"].astype(str), z["clip"].astype(str)),
+                          "source": np.full(n, src)})
         log.info("loaded %-8s %7d windows", src, n)
     if not parts:
         raise SystemExit(f"no {task} caches in {cache}; run training.actions.build_cache first")
@@ -78,13 +85,26 @@ def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np
     return {k: np.concatenate([q[k] for q in parts]) for k in parts[0]}
 
 
-def is_val_group(groups: np.ndarray, frac: float = 0.1) -> np.ndarray:
-    """Deterministic ~frac of the training groups (performers / videos) used for model selection, so the
-    test split is only looked at once, at the end (no early stopping on the test set)."""
+def is_val_group(groups: np.ndarray, frac: float = 0.1, labels: np.ndarray | None = None) -> np.ndarray:
+    """Deterministic validation groups (performers / videos) taken from the training split, so the test split
+    is only looked at once, at the end (no early stopping on the test set).
+
+    Stratified: every class gets ~frac of ITS groups (at least one when it has 2+), so a class whose clips
+    come from few performers still has validation windows. Without this a class could score F1 0 on an
+    empty validation set and be pruned for no reason (seen on NTU: handshake, hug, no_interaction)."""
     import zlib
 
-    uniq = np.unique(groups)
-    pick = {g for g in uniq if zlib.crc32(g.encode()) % 1000 < frac * 1000}
+    def h(g: str) -> int:
+        return zlib.crc32(g.encode())
+
+    if labels is None:
+        pick = {g for g in np.unique(groups) if h(g) % 1000 < frac * 1000}
+    else:
+        pick = set()
+        for c in np.unique(labels):
+            gs = sorted(np.unique(groups[labels == c]), key=h)
+            if len(gs) >= 2:
+                pick.update(gs[:max(1, int(round(len(gs) * frac)))])
     return np.isin(groups, list(pick))
 
 
@@ -93,7 +113,7 @@ def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Ge
     """Indices of the train, validation and test windows (train capped per class, val/test complete)."""
     keep = np.isin(data["label"], classes)
     in_train = keep & (data["split"] == "train")
-    val_grp = is_val_group(data["group"])
+    val_grp = is_val_group(data["group"], labels=np.where(keep & (data["split"] == "train"), data["label"], ""))
     tr = np.flatnonzero(in_train & ~val_grp)
     va = np.flatnonzero(in_train & val_grp)
     te = np.flatnonzero(keep & (data["split"] == "test"))
