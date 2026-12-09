@@ -179,3 +179,25 @@ def test_resume_survives_corrupt_checkpoint(tmp_path):
                        cwd=BACKEND, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
     assert "unreadable" in r.stderr and not list((out / "action").glob("*.tmp"))
+
+
+def test_merge_and_keep(tmp_path):
+    fake_ntu(tmp_path / "ntu.pkl", 6)
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    subprocess.run([sys.executable, "-m", "training.actions.build_cache", "--dataset", "ntu120", "--pkl",
+                    str(tmp_path / "ntu.pkl"), "--cache", str(cache), "--task", "action"], cwd=BACKEND, check=True,
+                   capture_output=True, timeout=300)
+    base = [sys.executable, "-m", "training.actions.train", "--task", "action", "--cache", str(cache), "--out",
+            str(out), "--device", "cpu", "--width", "small", "--epochs", "1", "--batch", "16", "--min-train", "5",
+            "--min-test", "2", "--min-accuracy", "0"]
+    r = subprocess.run(base + ["--merge", "kicking=nonsense"], cwd=BACKEND, capture_output=True, text=True, timeout=300)
+    assert r.returncode != 0 and "taxonomy" in r.stderr
+    r = subprocess.run(base + ["--merge", "kicking=punching", "--keep", "falling", "--prune-below", "1.1",
+                               "--prune-rounds", "1"], cwd=BACKEND, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    import json
+
+    meta = json.loads((out / "action" / "metrics.json").read_text())
+    assert meta["merges"] == {"kicking": "punching"} and "falling" in meta["classes"]  # protected from pruning
+    assert "kicking" not in meta["metrics"]["per_class"] and len(meta["rounds"]) >= 1
+    assert "Round 0" in (out / "action" / "report.md").read_text()

@@ -13,7 +13,9 @@ cross-subject: people the model never saw).
 Accuracy gate: the model is registered as a new version in backend/models/actions/<task>/ only if its
 held-out accuracy reaches --min-accuracy (default 0.90). It is made live only with --activate. Below the
 gate nothing is registered; the report says which classes hold it back. --prune-below F drops classes
-whose held-out F1 is under F and retrains (up to --prune-rounds times), trading classes for accuracy.
+whose validation F1 is under F and retrains (up to --prune-rounds times), trading classes for accuracy.
+--keep protects classes that matter (fighting, falling, ...) from pruning, and --merge folds look-alike
+classes into a coarser one (e.g. knife_threat and gun_threat into armed_threat) instead of dropping them.
 
 Gentle on the machine (the research PC has crashed under sustained load): moderate batch size, an
 optional --pause-ms between batches, a checkpoint after every epoch (--resume picks it up), and
@@ -229,6 +231,11 @@ def report_md(task: str, m: dict, meta: dict) -> str:
              f"Accuracy by source: {', '.join(f'{s} {a:.3f}' for s, a in m['accuracy_by_source'].items())}", ""]
     if meta.get("dropped"):
         lines += [f"Dropped (F1 below {meta['prune_below']}): {', '.join(meta['dropped'])}", ""]
+    if meta.get("merges"):
+        lines += ["Merged: " + ", ".join(f"{a} -> {b}" for a, b in meta["merges"].items()), ""]
+    for r in meta.get("rounds", []):
+        lines += [f"Round {r['round']} ({r['classes']} classes): validation accuracy {r['validation_accuracy']:.3f}; F1 "
+                  + ", ".join(f"{c} {f:.2f}" for c, f in sorted(r["validation_f1"].items(), key=lambda x: -x[1])), ""]
     if meta.get("skipped"):
         lines += [f"Not trained (too little data): {', '.join(f'{k} ({v})' for k, v in meta['skipped'].items())}", ""]
     lines += ["| class | precision | recall | F1 | test windows | train windows |", "|---|---|---|---|---|---|"]
@@ -283,6 +290,10 @@ def main() -> None:
     ap.add_argument("--min-accuracy", type=float, default=0.90)
     ap.add_argument("--prune-below", type=float, default=0.0, help="drop classes with held-out F1 below this, retrain")
     ap.add_argument("--prune-rounds", type=int, default=2)
+    ap.add_argument("--merge", default="", help="coarser classes: 'pushing=fighting,knife_threat=armed_threat,...' "
+                                                "(targets must be taxonomy labels)")
+    ap.add_argument("--keep", default="", help="classes pruning may never drop (if they are weak the run fails the "
+                                               "gate honestly instead of hiding them)")
     ap.add_argument("--activate", action="store_true", help="make the model live if it passes the gate")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
@@ -294,6 +305,16 @@ def main() -> None:
     dev = torch_device(args.device)
     log.info("device: %s", device_name(dev))
     data = load_caches(args.cache, args.task, [s for s in args.sources.split(",") if s])
+    merges = dict(m.split("=", 1) for m in args.merge.split(",") if "=" in m)
+    if merges:
+        from app.ml.learning.taxonomy import labels as tax_labels
+
+        bad = [t for t in merges.values() if t not in tax_labels(args.task)]
+        if bad:
+            raise SystemExit(f"--merge targets not in the {args.task} taxonomy: {bad}")
+        data["label"] = np.array([merges.get(l, l) for l in data["label"]])
+        log.info("merged classes: %s", merges)
+    keep = {k for k in args.keep.split(",") if k}
     tr_counts = Counter(data["label"][data["split"] == "train"])
     te_counts = Counter(data["label"][data["split"] == "test"])
     classes = sorted(c for c in tr_counts if tr_counts[c] >= args.min_train and te_counts[c] >= args.min_test)
@@ -305,6 +326,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     dropped: list[str] = []
+    rounds: list[dict] = []
     for rnd in range(args.prune_rounds + 1):
         try:
             m, weights = train_once(data, classes, args, out, dev, rnd)
@@ -315,7 +337,10 @@ def main() -> None:
             dev = torch.device("cpu")
             m, weights = train_once(data, classes, args, out, dev, rnd)
         log.info("round %d: validation accuracy %.4f", rnd, m["validation"]["accuracy"])
-        weak = [c for c, f in m["validation"]["per_class"].items() if f < args.prune_below]  # decided on validation
+        rounds.append({"round": rnd, "classes": len(classes), "validation_accuracy": m["validation"]["accuracy"],
+                       "validation_f1": m["validation"]["per_class"]})
+        weak = [c for c, f in m["validation"]["per_class"].items()
+                if f < args.prune_below and c not in keep]  # decided on validation
         if m["validation"]["accuracy"] >= args.min_accuracy or not weak or rnd == args.prune_rounds or len(classes) - len(weak) < 2:
             break
         log.info("dropping weak classes %s and retraining", weak)
@@ -326,7 +351,8 @@ def main() -> None:
     meta = {"task": args.task, "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "sources": sorted(set(data["source"].tolist())), "device": device_name(dev), "width": args.width,
             "min_accuracy": args.min_accuracy, "passed": passed, "classes": classes, "dropped": dropped,
-            "prune_below": args.prune_below, "skipped": skipped}
+            "prune_below": args.prune_below, "skipped": skipped, "merges": merges, "keep": sorted(keep),
+            "rounds": rounds}
     (out / "report.md").write_text(report_md(args.task, m, meta))
     (out / "metrics.json").write_text(json.dumps({**meta, "metrics": m}, indent=2))
     if passed:
