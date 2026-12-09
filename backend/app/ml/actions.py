@@ -28,7 +28,7 @@ PUNCH_WRIST_SPEED = 3.0  # body-heights/s
 
 class ActionRecognizer:
     def __init__(self) -> None:
-        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists)]
+        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom)]
         self.history: dict[int, deque] = defaultdict(lambda: deque(maxlen=64))
 
     def speed(self, tid: int, window: float = 1.0) -> float:
@@ -60,9 +60,18 @@ class ActionRecognizer:
         return d / max(cur[3], 1.0) / dt
 
     def punching(self, tid: int) -> bool:
-        """Fast wrist motion in two consecutive intervals: one-frame keypoint jitter (small or blurred people)
-        no longer reads as a punch."""
-        return self.wrist_speed(tid) > PUNCH_WRIST_SPEED and self.wrist_speed(tid, 1) > PUNCH_WRIST_SPEED * 0.6
+        """Fast wrist motion in two consecutive intervals with a fist raised above the hips.
+
+        One-frame keypoint jitter (small or blurred people) does not count, and neither does arm swing while
+        walking: seen from a high CCTV angle people are foreshortened, so a normal swing moves the wrist several
+        body-heights/s, but the hands stay at or below the hips."""
+        if not (self.wrist_speed(tid) > PUNCH_WRIST_SPEED and self.wrist_speed(tid, 1) > PUNCH_WRIST_SPEED * 0.6):
+            return False
+        cur = self.history[tid][-1]
+        hip_y, wrists = cur[4], cur[5]
+        if hip_y is None or wrists is None:
+            return True
+        return bool(np.min(wrists[:, 1]) < hip_y - 0.05 * cur[3])
 
     def __call__(self, dets: list[Detection], now: float | None = None) -> None:
         now = now or time.time()
@@ -74,7 +83,8 @@ class ActionRecognizer:
             if lw is not None and rw is not None:
                 wrists = np.stack([lw, rw])
             cx, cy = d.center
-            self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists))
+            self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists,
+                                             float(d.bbox[3])))
             d.action = self.classify(d)
         # forget old tracks
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
@@ -98,14 +108,19 @@ class ActionRecognizer:
 
         hist = self.history[d.track_id]
         # Falling: hip dropped by > 0.4 body heights within ~1s and body now wide/horizontal
-        hips = [(t, hy) for t, *_rest in hist for hy in [_rest[3]] if hy is not None]
+        # The drop is measured relative to the bottom of the box (the feet): someone walking towards a high
+        # CCTV camera moves down the image as a whole, which is not a fall; in a fall the hips sink to the
+        # floor while the feet stay put. Normalised by the tallest (upright) box height in the window.
+        hips = [(s[0], s[6] - s[4], s[3]) for s in hist if s[4] is not None]
         if len(hips) >= 3 and hips[-1][0] - hips[0][0] > 0.3:
-            recent = [hy for t, hy in hips if hips[-1][0] - t <= 1.0]
+            recent = [(above, bh) for t, above, bh in hips if hips[-1][0] - t <= 1.0]
             legs_seen = any(_pt(kp, j) is not None for j in (13, 14, 15, 16))
             # sitting down also drops the hips fast, but the torso stays upright: a fall tilts the body
             tilted = torso_angle > 45 if torso_angle is not None else (w > h and legs_seen)
-            if recent and (recent[-1] - min(recent)) / max(h, 1) > 0.4 and tilted:
-                return "falling"
+            if recent and tilted:
+                tallest = max(bh for _, bh in recent)
+                if (max(a for a, _ in recent) - recent[-1][0]) / max(tallest, 1) > 0.25:
+                    return "falling"
         # wide box = lying only if the body is really in view (hips + a knee/ankle): people cut off by the
         # frame edge or a desk also give wide boxes
         legs = any(_pt(kp, j) is not None for j in (13, 14, 15, 16))

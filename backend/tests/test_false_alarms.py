@@ -93,3 +93,72 @@ def test_wearable_sitting_after_hard_sit_down(seed):
     for i in range(0, len(samples), 12):
         w.add(samples[i:i + 12])
     assert w.snapshot().activity == "sitting"
+
+
+def _body(cx, top, h, hip_frac=0.55, wrist_y=None, tilt=0.0):
+    """Keypoints for a person whose box spans [top, top + h]; tilt shifts the shoulders sideways."""
+    k = np.zeros((17, 3))
+    k[:, 2] = 0.9
+    k[:, 0] = cx
+    hip = top + h * hip_frac
+    k[0, 1] = top + 0.05 * h
+    k[5:7, 1] = top + 0.2 * h
+    k[5:7, 0] = cx + tilt
+    k[11:13, 1] = hip
+    k[13:15, 1] = top + 0.78 * h
+    k[15:17, 1] = top + h
+    k[9:11, 1] = hip + 0.05 * h if wrist_y is None else wrist_y
+    return k
+
+
+def test_walking_towards_high_camera_is_not_a_fall():
+    # High CCTV angle: a person walks towards the camera, sliding down the image quickly while the torso
+    # looks tilted from perspective. Feet move down with the hips, so this is not a fall.
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(20):
+        top, h = 100 + 25 * i, 120.0
+        d = Detection(1, (190, top, 250, top + h), 0.9, _body(220, top, h, tilt=60.0))
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "falling" not in labels
+
+
+def test_real_fall_still_detected():
+    # Feet stay on the floor (box bottom fixed) while the hips drop and the body tips over.
+    rec = ActionRecognizer()
+    labels = []
+    bottom = 400.0
+    for i in range(15):
+        f = min(1.0, max(0.0, (i - 5) / 5))
+        h = 200 - 140 * f
+        tilt = 120 * f
+        d = Detection(1, (150 - 60 * f, bottom - h, 250 + 60 * f, bottom), 0.9, _body(200, bottom - h, h, tilt=tilt))
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "falling" in labels
+
+
+def test_arm_swing_seen_from_above_is_not_punching():
+    # Foreshortened (small) person swinging arms fast at hip level: fast wrists but hands never raised.
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(30):
+        k = _body(200, 200, 80)
+        k[9, 0], k[10, 0] = 200 + (30 if i % 2 else -30), 200 - (30 if i % 2 else -30)
+        d = Detection(1, (180, 200, 220, 280), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "punching" not in labels
+
+
+def test_raised_fast_fists_are_punching():
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(30):
+        k = _body(200, 100, 200, wrist_y=150.0)
+        k[9, 0] = k[10, 0] = 200 + (90 if i % 2 else 0)
+        d = Detection(1, (150, 100, 250, 300), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "punching" in labels
