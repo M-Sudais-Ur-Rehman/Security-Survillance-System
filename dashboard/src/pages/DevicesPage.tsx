@@ -1,10 +1,11 @@
+import { Link } from "react-router-dom";
 import { FormEvent, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Camera, CheckCircle2, EyeOff, Copy, ExternalLink, MonitorSmartphone, Plus, QrCode, RotateCcw, ScanSearch, SlidersHorizontal, Smartphone, Trash2, TriangleAlert, Usb, Video, Webcam, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, del, Device, patch, post, timeAgo } from "@/lib/api";
 import { isAdmin, useAuth } from "@/lib/auth";
-import { useServerInfo, useTick } from "@/lib/hooks";
+import { useServerInfo, useTick, highlightCls, useHighlight } from "@/lib/hooks";
 import { useLive, useLiveStore } from "@/lib/live";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
@@ -89,6 +90,7 @@ function StreamModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
 }
 
 export default function DevicesPage() {
+  const focusId = useHighlight();
   useTick(15000);
   const { user } = useAuth();
   const store = useLiveStore();
@@ -175,7 +177,7 @@ export default function DevicesPage() {
             const g = gps[d.id]?.at(-1);
             const kind = KINDS.find((k) => k.value === (d.kind ?? "phone")) ?? KINDS[0];
             return (
-              <Card key={d.id} className={cn("overflow-hidden transition", on && "border-emerald-500/25")}>
+              <Card key={d.id} id={`device-${d.id}`} className={cn(focusId === d.id && highlightCls, "overflow-hidden transition", on && "border-emerald-500/25")}>
                 <div className="flex items-start gap-3 p-4">
                   <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl" style={{ background: `${deviceColor(d.id)}1a`, color: deviceColor(d.id) }}><kind.icon size={20} /></div>
                   <div className="min-w-0 flex-1">
@@ -205,14 +207,14 @@ export default function DevicesPage() {
                 </div>
                 <div className="flex items-center gap-1 border-t border-line px-2 py-1.5">
                   {(d.kind ?? "phone") === "phone" && <Button size="sm" variant="ghost" onClick={() => setPair(d)}><QrCode size={14} /> Pair / QR</Button>}
-                  {on && <a href={`/live?device=${d.id}`}><Button size="sm" variant="ghost"><ExternalLink size={14} /> Live</Button></a>}
+                  {on && <Link to={`/live?device=${d.id}`}><Button size="sm" variant="ghost"><ExternalLink size={14} /> Live</Button></Link>}
                   {on && (d.kind ?? "phone") === "phone" && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Stream quality for ${d.name}`} title="Stream quality" onClick={() => setStream(d)}><SlidersHorizontal size={14} /></Button>}
                   {(on || (d.kind ?? "phone") !== "phone") && isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Restart ${d.name}`} title="Restart camera" onClick={() => restart(d)}><RotateCcw size={14} /></Button>}
                   {isAdmin(user) && <Button size="sm" variant="ghost" aria-label={`Privacy zones for ${d.name}`} title="Privacy zones and face blur" onClick={() => setPrivacy(d)}
                     className={cn((d.privacy_masks?.length || (d.blur_faces && d.blur_faces !== "off")) && "text-brand")}><EyeOff size={14} /></Button>}
                   {(d.kind ?? "phone") !== "phone" && isAdmin(user) && <Switch checked={d.enabled !== false} onChange={(v) => setEnabled(d, v)} />}
                   {isAdmin(user) && (
-                    <Select className="ml-auto h-8 w-32 text-xs" value={d.role ?? ""} onChange={(e) => setRole(d, e.target.value)} title="Sensor role">
+                    <Select className="ml-auto h-8 w-40 text-xs" value={d.role ?? ""} onChange={(e) => setRole(d, e.target.value)} title="Sensor role">
                       <option value="" disabled>Role…</option><option value="both">Camera + wearable</option><option value="camera">Camera only</option><option value="wearable">Wearable only</option>
                     </Select>
                   )}

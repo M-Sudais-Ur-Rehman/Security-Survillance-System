@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { CircleMarker, Polygon, Polyline, useMapEvents } from "react-leaflet";
 import { Crosshair, History, Layers, MapPin, Pencil, Route as RouteIcon, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -36,7 +37,8 @@ export default function MapPage() {
   const since = useMemo(() => new Date(Date.now() - 24 * 3600e3).toISOString(), []);
   const { data: alertHist = [] } = useApi<EventRow[]>(`/api/events?alert=true&since=${encodeURIComponent(since)}&limit=300`);
   const [layers, setLayers] = useState({ trails: true, alerts: true, fences: true });
-  const [fly, setFly] = useState<[number, number] | null>(null);
+  const [params] = useSearchParams(); // ?lat=&lon= from an alert's "Show on map"
+  const [fly, setFly] = useState<[number, number] | null>(params.get("lat") && params.get("lon") ? [+params.get("lat")!, +params.get("lon")!] : null);
   const [drawing, setDrawing] = useState(false);
   const [points, setPoints] = useState<[number, number][]>([]);
   const [fenceForm, setFenceForm] = useState({ name: "", mode: "inside" });

@@ -200,6 +200,11 @@ class EventOut(ORM):
     recording_id: int | None
     alert: bool
     acknowledged_at: datetime | None
+    acknowledged_by: int | None = None
+    case_status: str | None = "new"
+    assigned_to: int | None = None
+    resolved_at: datetime | None = None
+    disposition: str | None = None
 
 
 class RecordingOut(ORM):

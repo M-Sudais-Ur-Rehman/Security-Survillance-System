@@ -1,10 +1,11 @@
-import { DragEvent, FormEvent, useMemo, useState } from "react";
+import { DragEvent, FormEvent, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ImagePlus, Search, Trash2, UserPlus, UserSquare2, X } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, authUrl, del, DuplicateMatch, EventRow, Person, timeAgo } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
-import { useLive } from "@/lib/live";
+import { go, useLive } from "@/lib/live";
 import { cn, titleCase } from "@/lib/utils";
 import { Badge, Button, ErrorState, Drawer, EmptyState, Field, Input, Modal, PageHeader, Select, Tabs, Textarea } from "@/components/ui";
 import EventItem from "@/components/EventItem";
@@ -91,6 +92,8 @@ export default function PeoplePage() {
   const [q, setQ] = useState("");
   const [enroll, setEnroll] = useState(false);
   const [sel, setSel] = useState<Person | null>(null);
+  const [params] = useSearchParams(); // ?person=<id> from an alert's "Person profile"
+  useEffect(() => { const want = Number(params.get("person")); if (want && !sel) setSel(persons.find((p) => p.id === want) ?? null); }, [persons]); // eslint-disable-line react-hooks/exhaustive-deps
   const { data: sightings = [] } = useApi<EventRow[]>(sel ? `/api/events?person_id=${sel.id}&limit=100` : null, [sel?.id]);
   const shown = persons.filter((p) => (cat === "all" || p.category === cat) && p.name.toLowerCase().includes(q.toLowerCase()));
   const count = (c: string) => persons.filter((p) => p.category === c).length;
@@ -146,7 +149,7 @@ export default function PeoplePage() {
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-500">Sightings</div>
             <div className="space-y-0.5">
               {sightings.length === 0 && <div className="text-sm text-slate-500">Not seen by any camera yet.</div>}
-              {sightings.map((e) => <EventItem key={e.id} e={e} deviceName={devices.find((d) => d.id === e.device_id)?.name} onClick={() => (window.location.href = `/alerts?event=${e.id}`)} />)}
+              {sightings.map((e) => <EventItem key={e.id} e={e} deviceName={devices.find((d) => d.id === e.device_id)?.name} onClick={() => go(`/alerts?event=${e.id}`)} />)}
             </div>
           </div>
         )}

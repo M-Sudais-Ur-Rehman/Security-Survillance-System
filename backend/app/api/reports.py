@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from .. import audit
 from ..db import get_db
 from ..deps import get_current_user, require_role
-from ..models import Device, Event, Recording, User
+from ..models import Device, Event, EventActivity, Recording, User
 
 router = APIRouter(prefix="/api", tags=["reports"])
 
@@ -82,6 +82,13 @@ def summary(since: datetime | None = None, until: datetime | None = None, device
                    "ack_rate": round(acked / alerts, 3) if alerts else None,
                    "mtta_seconds": round(sum(ack_secs) / len(ack_secs), 1) if ack_secs else None,
                    "median_tta_seconds": ack_secs[len(ack_secs) // 2] if ack_secs else None,
+                   "resolved": sum(1 for e in events if e.alert and e.case_status == "resolved"),
+                   "false_alarms": sum(1 for e in events if e.alert and e.disposition == "false_alarm"),
+                   "false_alarm_rate": (round(sum(1 for e in events if e.alert and e.disposition == "false_alarm")
+                                              / max(1, sum(1 for e in events if e.alert and e.disposition)), 3)
+                                        if any(e.alert and e.disposition for e in events) else None),
+                   "mttr_seconds": (round(sum(r) / len(r), 1) if (r := [(_aware(e.resolved_at) - _aware(e.ts)).total_seconds()
+                                                                   for e in events if e.alert and e.resolved_at]) else None),
                    "recordings": len(recs),
                    "recorded_seconds": round(sum(((_aware(r.ended_at) - _aware(r.started_at)).total_seconds()
                                                   for r in recs if r.ended_at), 0.0))},
@@ -136,7 +143,12 @@ def incident(event_id: int, db: Session = Depends(get_db), _: User = Depends(get
             "person": {"id": person.id, "name": person.name, "category": person.category} if person else None,
             "acknowledged_by": acker.username if acker else None,
             "recording": {"id": rec.id, "started_at": rec.started_at, "ended_at": rec.ended_at, "frames": rec.frames} if rec else None,
-            "related": [ev_out(e) for e in related], "history": history}
+            "related": [ev_out(e) for e in related], "history": history,
+            "case": {"status": ev.case_status or "new", "disposition": ev.disposition, "resolved_at": ev.resolved_at,
+                     "assignee": (db.get(User, ev.assigned_to).username if ev.assigned_to and db.get(User, ev.assigned_to) else None),
+                     "activity": [{"ts": a.ts, "username": a.username, "kind": a.kind, "text": a.text, "data": a.data}
+                                  for a in db.scalars(select(EventActivity).where(EventActivity.event_id == ev.id)
+                                                      .order_by(EventActivity.id))]}}
 
 
 # ---------------- per-user notification settings ----------------

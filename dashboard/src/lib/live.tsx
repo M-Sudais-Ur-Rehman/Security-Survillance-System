@@ -3,7 +3,7 @@
 // components that read that slice (useLive(selector)), not the whole app.
 import { createContext, ReactNode, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import { api, Device, EventRow, getToken } from "./api";
+import { api, Device, EventRow, getToken, QueueCounts } from "./api";
 import { getPrefs } from "./prefs";
 import { playAlert } from "./sound";
 import { SEV_RANK, titleCase } from "./utils";
@@ -44,6 +44,18 @@ export interface LiveState {
   fallChecks: Record<number, FallCheck>;
   sensorState: Record<number, Record<string, unknown>>;
   wearable: Record<number, WearableStatus>;
+  /** server-side alert queue counters (badges, KPI tiles) */
+  counts: QueueCounts | null;
+  /** latest server copy of events changed by operators (assign / escalate / resolve), by id */
+  updates: Record<number, EventRow>;
+  /** bumps when an alert's case timeline changes, so open drawers reload it */
+  activityRev: Record<number, number>;
+}
+
+/** Client-side navigation from outside React (toasts, notifications). */
+export function go(path: string) {
+  window.history.pushState({}, "", path);
+  window.dispatchEvent(new PopStateEvent("popstate"));
 }
 /** wearable_status WS message (sensor thread): e.g. the phone page went to the background. */
 export interface WearableStatus { device_id: number; imu_live?: boolean; visibility?: "visible" | "hidden"; reason?: string; errors?: Record<string, string> }
@@ -67,7 +79,23 @@ type Listener = () => void;
 class LiveStore {
   state: LiveState = {
     connected: false, devices: [], devicesLoaded: false, online: new Set(), gps: {}, imu: {}, events: [], frameStats: {}, unseenAlerts: 0,
-    health: {}, links: {}, fallChecks: {}, sensorState: {}, wearable: {},
+    health: {}, links: {}, fallChecks: {}, sensorState: {}, wearable: {}, counts: null, updates: {}, activityRev: {},
+  };
+  private countsTimer = 0;
+  /** Re-read the queue counters soon (debounced: alerts can arrive in bursts). */
+  refreshCounts = (delay = 400) => {
+    clearTimeout(this.countsTimer);
+    this.countsTimer = window.setTimeout(async () => {
+      try { this.set({ counts: await api<QueueCounts>("/api/events/counts") }); } catch { /* offline */ }
+    }, delay);
+  };
+  /** Apply a server copy of an event (from an API response or an event_update broadcast). */
+  applyUpdate = (e: EventRow) => {
+    this.set({
+      updates: { ...this.state.updates, [e.id]: e },
+      events: this.state.events.map((x) => (x.id === e.id ? { ...x, ...e } : x)),
+    });
+    this.refreshCounts();
   };
   listeners = new Set<Listener>();
   frameSubs = new Map<number, Set<(f: FrameMsg) => void>>();
@@ -117,7 +145,7 @@ class LiveStore {
       recording_id: (raw.recording_id as number) ?? null, alert: isAlert, acknowledged_at: null, rule: (raw.rule as string) ?? null,
     };
     this.set({ events: [e, ...this.state.events.filter((x) => x.id !== e.id)].slice(0, 300), unseenAlerts: this.state.unseenAlerts + (isAlert ? 1 : 0) });
-    if (isAlert) this.notify(e);
+    if (isAlert) { this.notify(e); this.refreshCounts(); }
   }
 
   notify(e: LiveEvent) {
@@ -128,7 +156,7 @@ class LiveStore {
     const body = `${dev} · ${titleCase(e.category)}${e.rule ? ` · rule "${e.rule}"` : ""}`;
     if (rank >= (SEV_RANK[prefs.toastMinSeverity] ?? 1)) {
       const fn = rank >= 3 ? toast.error : rank >= 2 ? toast.warning : toast.info;
-      fn(title, { description: body, duration: rank >= 3 ? 12000 : 6000, action: { label: "View", onClick: () => { window.location.href = `/alerts?event=${e.id}`; } } });
+      fn(title, { description: body, duration: rank >= 3 ? 12000 : 6000, action: { label: "View", onClick: () => go(`/alerts?event=${e.id}`) } });
     }
     if (prefs.sound && rank >= (SEV_RANK[prefs.soundMinSeverity] ?? 2)) playAlert(e.severity);
     if (prefs.desktopNotifications && document.hidden && "Notification" in window && Notification.permission === "granted") {
@@ -215,7 +243,15 @@ class LiveStore {
         if (m.ok) toast.success("Wearer responded: OK", { duration: 5000 });
         break;
       case "event_ack":
-        this.set({ events: s.events.map((e) => (e.id === m.event_id ? { ...e, acknowledged_at: m.acknowledged_at } : e)) });
+        this.set({ events: s.events.map((e) => (e.id === m.event_id ? { ...e, acknowledged_at: m.acknowledged_at, case_status: e.case_status && e.case_status !== "new" ? e.case_status : "acknowledged" } : e)) });
+        this.refreshCounts();
+        break;
+      case "event_update":
+        this.applyUpdate(m.event as EventRow);
+        this.set({ activityRev: { ...this.state.activityRev, [m.event.id]: (this.state.activityRev[m.event.id] ?? 0) + 1 } });
+        break;
+      case "event_activity":
+        this.set({ activityRev: { ...s.activityRev, [m.event_id]: (s.activityRev[m.event_id] ?? 0) + 1 } });
         break;
     }
   }
@@ -238,7 +274,9 @@ class LiveStore {
     open();
     this.refreshDevices();
     this.loadRecentEvents();
-    return () => { closed = true; clearTimeout(timer); this.ws?.close(); };
+    this.refreshCounts(0);
+    const poll = window.setInterval(() => this.refreshCounts(0), 20000);
+    return () => { closed = true; clearTimeout(timer); clearInterval(poll); this.ws?.close(); };
   }
 
   onFrame = (id: number, cb: (f: FrameMsg) => void) => {
@@ -248,7 +286,7 @@ class LiveStore {
   };
   send = (msg: object) => { if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify(msg)); return true; } return false; };
   markAlertsSeen = () => this.set({ unseenAlerts: 0 });
-  ackLocal = (id: number) => this.set({ events: this.state.events.map((e) => (e.id === id ? { ...e, acknowledged_at: new Date().toISOString() } : e)) });
+  ackLocal = (id: number) => { this.set({ events: this.state.events.map((e) => (e.id === id ? { ...e, acknowledged_at: new Date().toISOString() } : e)) }); this.refreshCounts(); };
 }
 
 const Ctx = createContext<LiveStore>(null!);

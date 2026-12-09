@@ -1,12 +1,24 @@
 // Draws the latest JPEG frame + detection overlays (boxes, skeleton, track id, action, identity) on a canvas.
-import { useEffect, useRef, useState } from "react";
-import { Camera, Circle, Expand, Maximize2, Minimize2, Square, Users, VideoOff } from "lucide-react";
+import { PointerEvent as RPointerEvent, useEffect, useMemo, useRef, useState, WheelEvent as RWheelEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import { Activity, Camera, Circle, Expand, Maximize2, Minimize2, MoreVertical, RotateCw, Settings2, ShieldAlert, Square, Users, VideoOff, ZoomIn, ZoomOut } from "lucide-react";
+import { parseTs, post } from "@/lib/api";
 import { toast } from "sonner";
 import { canOperate, useAuth } from "@/lib/auth";
 import { FrameMsg, useLive, useLiveStore } from "@/lib/live";
 import { usePrefs } from "@/lib/prefs";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
-import { Badge, StatusDot } from "./ui";
+import { Badge, Menu, MenuItem, MenuSep, StatusDot } from "./ui";
+
+/** Most recent open alert on this camera if it is younger than `ms` (drives the alarm flash). */
+function useRecentAlert(deviceId: number, ms = 15000) {
+  const events = useLive((s) => s.events);
+  const latest = useMemo(() => events.find((e) => e.device_id === deviceId && e.alert && !e.acknowledged_at), [events, deviceId]);
+  const [, force] = useState(0);
+  const age = latest ? Date.now() - parseTs(latest.ts).getTime() : Infinity;
+  useEffect(() => { if (age < ms) { const t = setTimeout(() => force((n) => n + 1), ms - age + 50); return () => clearTimeout(t); } }, [age, ms]);
+  return age < ms ? latest : null;
+}
 
 const SKELETON = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [0, 1], [0, 2], [1, 3], [2, 4]];
 const DANGER_ACTIONS = new Set(["falling", "fall", "lying", "punching", "kicking", "fighting", "pushing", "hands_up", "climbing"]);
@@ -67,7 +79,41 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
   }
 }
 
-export default function VideoTile({ deviceId, name, className, onExpand, compact }: { deviceId: number; name: string; className?: string; onExpand?: () => void; compact?: boolean }) {
+export default function VideoTile({ deviceId, name, className, onExpand, compact, zoomable }: { deviceId: number; name: string; className?: string; onExpand?: () => void; compact?: boolean; /** mouse-wheel digital zoom + drag to pan */ zoomable?: boolean }) {
+  const nav = useNavigate();
+  const alarm = useRecentAlert(deviceId);
+  const [zoom, setZoom] = useState({ k: 1, x: 0, y: 0 });
+  const wrapInner = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const clampZoom = (k: number, x: number, y: number) => { const m = (k - 1) / 2; return { k, x: Math.max(-m, Math.min(m, x)), y: Math.max(-m, Math.min(m, y)) }; };
+  const zoomAt = (k: number, fx = 0.5, fy = 0.5) => setZoom((z) => {
+    const nk = Math.max(1, Math.min(6, k));
+    // keep the point under the cursor fixed while zooming (offsets are in fractions of the tile)
+    const px = (fx - 0.5 - z.x) / z.k, py = (fy - 0.5 - z.y) / z.k;
+    return nk === 1 ? { k: 1, x: 0, y: 0 } : clampZoom(nk, fx - 0.5 - px * nk, fy - 0.5 - py * nk);
+  });
+  const onWheel = (e: RWheelEvent<HTMLDivElement>) => {
+    if (!zoomable) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    zoomAt(zoom.k * (e.deltaY < 0 ? 1.25 : 0.8), (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  };
+  const onDown = (e: RPointerEvent<HTMLDivElement>) => { if (zoom.k > 1) { drag.current = { x: e.clientX, y: e.clientY, ox: zoom.x, oy: zoom.y }; e.currentTarget.setPointerCapture(e.pointerId); } };
+  const onMove = (e: RPointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    setZoom((z) => clampZoom(z.k, drag.current!.ox + (e.clientX - drag.current!.x) / r.width, drag.current!.oy + (e.clientY - drag.current!.y) / r.height));
+  };
+  useEffect(() => {
+    if (!zoomable || !wrapInner.current) return;
+    const el = wrapInner.current; // stop the page from scrolling while zooming the picture
+    const h = (e: WheelEvent) => e.preventDefault();
+    el.addEventListener("wheel", h, { passive: false });
+    return () => el.removeEventListener("wheel", h);
+  }, [zoomable]);
+  const restart = async () => {
+    try { await post(`/api/devices/${deviceId}/restart`); toast.success(`Restarting the stream on ${name}`, { description: "The picture should return within a few seconds." }); }
+    catch (e) { toast.error("Could not restart the stream", { description: (e as Error).message }); }
+  };
   const canvas = useRef<HTMLCanvasElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const store = useLiveStore();
@@ -127,9 +173,22 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
   const hstate = health?.state;
 
   return (
-    <div ref={wrap} className={cn("group relative overflow-hidden rounded-xl border bg-black", recording ? "border-red-500/60 shadow-danger" : "border-line", className)}>
-      <div className="relative aspect-video w-full">
-        <canvas ref={canvas} className={cn("absolute inset-0 h-full w-full object-contain", !hasFrame && "opacity-0")} />
+    <div ref={wrap} className={cn("group relative overflow-hidden rounded-xl border bg-black transition-shadow", alarm ? "border-red-500 animate-alarm-flash" : recording ? "border-red-500/60 shadow-danger" : "border-line hover:border-line-strong", className)}>
+      <div ref={wrapInner} className={cn("relative aspect-video w-full overflow-hidden", zoom.k > 1 && "cursor-grab active:cursor-grabbing")}
+        onWheel={onWheel} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onDoubleClick={() => zoomable && zoomAt(zoom.k > 1 ? 1 : 2.5)}>
+        <canvas ref={canvas} className={cn("absolute inset-0 h-full w-full object-contain transition-transform duration-150 ease-out", !hasFrame && "opacity-0")}
+          style={zoom.k > 1 ? { transform: `translate(${zoom.x * 100}%, ${zoom.y * 100}%) scale(${zoom.k})` } : undefined} />
+        {alarm && (
+          <button onClick={(e) => { e.stopPropagation(); nav(`/alerts?event=${alarm.id}`); }}
+            className="absolute inset-x-0 top-9 z-10 mx-auto flex w-max max-w-[90%] items-center gap-2 rounded-full bg-red-600/90 px-3 py-1 text-xs font-bold uppercase tracking-wider text-white shadow-danger backdrop-blur animate-pop-in">
+            <ShieldAlert size={13} className="animate-pulse" /> {titleCase(alarm.type)} · {alarm.severity}
+          </button>
+        )}
+        {zoom.k > 1 && (
+          <div className="absolute right-2 top-9 z-10 flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 font-mono text-[11px] text-white backdrop-blur">
+            {zoom.k.toFixed(1)}× <button className="ml-1 text-brand hover:underline" onClick={(e) => { e.stopPropagation(); setZoom({ k: 1, x: 0, y: 0 }); }}>reset</button>
+          </div>
+        )}
         {(!hasFrame || !isOnline) && (
           <div className="scanlines absolute inset-0 grid place-items-center bg-gradient-to-br from-slate-900 to-black">
             <div className="flex flex-col items-center gap-2 text-slate-500">
@@ -174,9 +233,22 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
                 {recording ? <Square size={12} fill="currentColor" /> : <Circle size={12} fill="#ef4444" className="text-red-500" />}
               </button>
             )}
+            {zoomable && <>
+              <button onClick={() => zoomAt(zoom.k * 1.5)} title="Zoom in" aria-label="Zoom in" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><ZoomIn size={14} /></button>
+              <button onClick={() => zoomAt(zoom.k / 1.5)} disabled={zoom.k <= 1} title="Zoom out" aria-label="Zoom out" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20 disabled:opacity-40"><ZoomOut size={14} /></button>
+            </>}
             <button onClick={snapshot} title="Snapshot" aria-label="Snapshot" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Camera size={14} /></button>
             {onExpand && <button onClick={onExpand} title="Focus" aria-label="Focus" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><Expand size={14} /></button>}
             <button onClick={fullscreen} title="Fullscreen" aria-label="Fullscreen" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20">{fs ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
+            <Menu trigger={() => <button title="Camera menu" aria-label="Camera menu" className="grid h-7 w-7 place-items-center rounded-md bg-white/10 text-white backdrop-blur hover:bg-white/20"><MoreVertical size={14} /></button>}>
+              {(close) => <div className="text-left">
+                {canOperate(user) && <MenuItem icon={<RotateCw size={14} />} hint="Reconnect a frozen or broken stream" onClick={() => { close(); restart(); }}>Restart stream</MenuItem>}
+                <MenuItem icon={<Activity size={14} />} hint="FPS, latency, drops, reconnects" onClick={() => { close(); nav(`/health?device=${deviceId}`); }}>Stream health</MenuItem>
+                <MenuItem icon={<ShieldAlert size={14} />} hint="Alerts raised by this camera" onClick={() => { close(); nav(`/alerts?status=alerts&device=${deviceId}`); }}>Camera alerts</MenuItem>
+                <MenuSep />
+                <MenuItem icon={<Settings2 size={14} />} hint="Name, source, privacy zones" onClick={() => { close(); nav(`/devices?device=${deviceId}`); }}>Camera settings</MenuItem>
+              </div>}
+            </Menu>
           </div>
         </div>
       </div>

@@ -145,6 +145,25 @@ class Event(Base):
     alert: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     acknowledged_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Alert case workflow (operator triage): new -> acknowledged -> investigating -> resolved
+    case_status: Mapped[str] = mapped_column(String(16), default="new")
+    assigned_to: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    resolved_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    disposition: Mapped[str | None] = mapped_column(String(16), nullable=True)  # true_alarm | false_alarm | test | duplicate | other
+
+
+class EventActivity(Base):
+    """Case timeline of an alert: notes, assignment, escalation, acknowledge, resolve, reopen."""
+    __tablename__ = "event_activity"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("events.id"), index=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kind: Mapped[str] = mapped_column(String(16))  # note | assign | escalate | ack | status | resolve | reopen
+    text: Mapped[str] = mapped_column(Text, default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Recording(Base):

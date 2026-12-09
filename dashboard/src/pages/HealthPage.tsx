@@ -5,7 +5,7 @@ import { Activity, Cpu, Gauge, HeartPulse, RotateCcw, Server } from "lucide-reac
 import { toast } from "sonner";
 import { ApiError, Health, post } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
-import { useApi, useTick } from "@/lib/hooks";
+import { useApi, useTick, highlightCls, useHighlight } from "@/lib/hooks";
 import { CameraHealth, useLive, useLiveStore } from "@/lib/live";
 import { cn, deviceColor, titleCase } from "@/lib/utils";
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, Stat, StatusDot } from "@/components/ui";
@@ -27,6 +27,7 @@ function Spark({ id }: { id: number }) {
 }
 
 export default function HealthPage() {
+  const focusId = useHighlight();
   const { user } = useAuth();
   const store = useLiveStore();
   const devices = useLive((s) => s.devices);
@@ -75,7 +76,7 @@ export default function HealthPage() {
       {devices.length === 0 ? <EmptyState icon={<HeartPulse size={22} />} title="No devices">Add a camera or phone on the Devices page.</EmptyState> : (
         <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
           {rows.map(({ d, h, fs, state }) => (
-            <Card key={d.id} className={cn(state === "stalled" && "border-red-500/40", state === "degraded" && "border-amber-500/30")}>
+            <Card key={d.id} id={`device-${d.id}`} className={cn(focusId === d.id && highlightCls, state === "stalled" && "border-red-500/40", state === "degraded" && "border-amber-500/30")}>
               <CardHeader title={<span className="flex items-center gap-2"><span className="h-2 w-2 rounded-full" style={{ background: deviceColor(d.id) }} />{d.name}</span>}
                 subtitle={`${titleCase(h?.kind ?? (d as { kind?: string }).kind ?? "phone")}${h?.width ? ` · ${h.width}×${h.height}` : ""} · up ${fmtUp(h?.uptime_s)}`}
                 actions={<div className="flex items-center gap-2"><StatusDot online={state === "ok"} pulse={false} /><Badge tone={STATE_TONE[state]}>{state}</Badge>

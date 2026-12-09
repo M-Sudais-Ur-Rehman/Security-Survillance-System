@@ -1,5 +1,6 @@
 import { DependencyList, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { useSearchParams } from "react-router-dom";
 import { getPrefs } from "./prefs";
 
 /** Fetch JSON on mount / when deps change. Returns data, loading, error and a reload function. */
@@ -62,3 +63,17 @@ export function useTick(ms = 10000) {
   const [, set] = useState(0);
   useInterval(() => set((n) => n + 1), ms);
 }
+
+/** ?device=<id> deep links: returns the id and scrolls the element with id "device-<id>" into view. */
+export function useHighlight(param = "device") {
+  const [params] = useSearchParams();
+  const id = Number(params.get(param)) || null;
+  useEffect(() => {
+    if (!id) return;
+    const t = setTimeout(() => document.getElementById(`${param}-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 350);
+    return () => clearTimeout(t);
+  }, [id, param]);
+  return id;
+}
+/** Ring + glow for the element a deep link points at. */
+export const highlightCls = "ring-2 ring-brand/70 shadow-glow";

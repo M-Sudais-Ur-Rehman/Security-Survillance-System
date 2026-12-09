@@ -105,6 +105,14 @@ export default function ReportsPage() {
               <Stat label="Footage" value={fmtDuration(t?.recorded_seconds)} icon={<Video size={19} />} tone="brand" hint={`${t?.recordings ?? 0} clips`} />
             </>}
           </div>
+          {data && (
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3 print:grid-cols-3">
+              <Stat label="Resolved" value={t?.resolved ?? 0} icon={<ShieldAlert size={19} />} tone="green" hint={`${t?.alerts ? Math.round(((t?.resolved ?? 0) / t.alerts) * 100) : 0}% of alerts closed`} />
+              <Stat label="Mean time to resolve" value={fmtDuration(t?.mttr_seconds)} icon={<Timer size={19} />} tone="violet" hint="from detection to closed case" />
+              <Stat label="False-alarm rate" value={t?.false_alarm_rate != null ? `${Math.round(t.false_alarm_rate * 100)}%` : "—"} icon={<Clock size={19} />} tone={(t?.false_alarm_rate ?? 0) > 0.3 ? "red" : "amber"}
+                hint={`${t?.false_alarms ?? 0} closed as false alarm`} />
+            </div>
+          )}
 
           <div className="grid gap-5 xl:grid-cols-3 print:grid-cols-1">
             <Card className="xl:col-span-2 print:break-inside-avoid">
