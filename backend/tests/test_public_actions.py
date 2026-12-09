@@ -163,3 +163,19 @@ def test_ntu_raw_zip_to_cache(tmp_path):
     pairs = list(skeletons.iter_windows("ntu120", data, "interaction"))
     assert {l for _, l, *_ in acts} == {"falling"} and {l for _, l, *_ in pairs} == {"pushing"}
     assert {s for _, _, s, *_ in acts} == {"train", "test"}
+
+
+def test_resume_survives_corrupt_checkpoint(tmp_path):
+    fake_ntu(tmp_path / "ntu.pkl", 6)
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    subprocess.run([sys.executable, "-m", "training.actions.build_cache", "--dataset", "ntu120", "--pkl",
+                    str(tmp_path / "ntu.pkl"), "--cache", str(cache), "--task", "action"], cwd=BACKEND, check=True,
+                   capture_output=True, timeout=300)
+    (out / "action").mkdir(parents=True)
+    (out / "action" / "last_r0.pt").write_bytes(b"truncated by a crash")
+    r = subprocess.run([sys.executable, "-m", "training.actions.train", "--task", "action", "--cache", str(cache),
+                        "--out", str(out), "--device", "cpu", "--width", "small", "--epochs", "2", "--batch", "16",
+                        "--min-train", "5", "--min-test", "2", "--min-accuracy", "0", "--resume"],
+                       cwd=BACKEND, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    assert "unreadable" in r.stderr and not list((out / "action").glob("*.tmp"))

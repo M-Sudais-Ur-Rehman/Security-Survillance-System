@@ -49,6 +49,13 @@ DEFAULT_CACHE = ROOT / "data" / "skeleton_cache"
 DEFAULT_OUT = ROOT / "data" / "action_training"
 
 
+def save_atomic(obj, path: Path) -> None:
+    """Write to a temp file and rename, so a crash or power loss mid-write never leaves a corrupt checkpoint."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
+
+
 # ---------------------------------------------------------------- data
 def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np.ndarray]:
     parts = []
@@ -155,8 +162,13 @@ def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: i
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.epochs * steps_per_epoch)
     ck_last, ck_best = out / f"last_r{round_no}.pt", out / f"best_r{round_no}.pt"
     start, best_acc, stale = 0, -1.0, 0
+    ck = None
     if args.resume and ck_last.exists():
-        ck = torch.load(ck_last, map_location="cpu", weights_only=False)
+        try:
+            ck = torch.load(ck_last, map_location="cpu", weights_only=False)
+        except Exception as e:  # older runs wrote checkpoints non-atomically
+            log.warning("checkpoint %s is unreadable (%s): starting this round from scratch", ck_last, e)
+    if ck is not None:
         if ck["classes"] == classes:
             model.load_state_dict(ck["model"])
             opt.load_state_dict(ck["opt"])
@@ -187,11 +199,11 @@ def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: i
                  total / max(len(tr), 1), acc, time.time() - t0)
         if acc > best_acc:
             best_acc, stale = acc, 0
-            torch.save({"model": model.state_dict(), "classes": classes, "acc": acc, "epoch": epoch}, ck_best)
+            save_atomic({"model": model.state_dict(), "classes": classes, "acc": acc, "epoch": epoch}, ck_best)
         else:
             stale += 1
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "epoch": epoch, "best_acc": best_acc, "stale": stale, "classes": classes}, ck_last)
+        save_atomic({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                     "epoch": epoch, "best_acc": best_acc, "stale": stale, "classes": classes}, ck_last)
         if args.patience and stale >= args.patience:
             log.info("no improvement for %d epochs: stopping early", stale)
             break
