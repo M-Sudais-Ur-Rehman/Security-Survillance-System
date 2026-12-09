@@ -17,7 +17,9 @@ G = 9.80665
 TARGET_HZ = 50.0
 WINDOW = 128
 CHANNELS = 8
-LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall"]
+LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall",
+          # added for the trained model (public datasets: PAMAP2, KU-HAR, UP-Fall); the heuristic never outputs them
+          "cycling", "picking_up", "getting_up"]
 STATIC = {"standing", "sitting", "lying"}
 
 

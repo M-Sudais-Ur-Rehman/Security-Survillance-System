@@ -46,6 +46,7 @@ from ..camera.stats import StreamStats
 from ..camera.tamper import TamperDetector
 from ..config import settings
 from ..db import SessionLocal
+from ..ml.learning.taxonomy import QUIET_ACTIONS
 from ..ml.types import DetectedEvent, Detection
 from ..models import PULLED_KINDS, Device, is_pulled
 from . import fusion as fusion_mod
@@ -373,7 +374,7 @@ class DevicePipeline:
         events += face_events
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
-            if d.action not in ("standing", "walking", "unknown") and pose_ok(d) and \
+            if d.action not in QUIET_ACTIONS and pose_ok(d) and \
                     (d.action_conf is None or d.action_conf >= settings.action_event_min_conf):
                 events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)

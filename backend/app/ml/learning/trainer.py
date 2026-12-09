@@ -144,6 +144,9 @@ class Trainer:
         if len(Hy) < MIN_HOLDOUT:
             promote, why = False, (f"holdout set has {len(Hy)} samples (< {MIN_HOLDOUT}); record more sessions / "
                                    "review more events, or activate this version manually")
+        elif settings.action_min_accuracy > 0 and (best_m["accuracy"] or 0.0) < settings.action_min_accuracy:
+            promote, why = False, (f"holdout accuracy {best_m['accuracy']:.3f} is below the "
+                                   f"{settings.action_min_accuracy:.0%} floor (ACTION_MIN_ACCURACY); kept inactive")
         elif cand_f1 >= act_f1 + settings.action_min_improvement:
             promote, why = True, f"holdout macro-F1 {cand_f1:.3f} vs v{active_v} {act_f1:.3f}"
         else:

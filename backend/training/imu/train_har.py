@@ -5,6 +5,9 @@
   python -m training.imu.train_har --data D:/datasets/har --datasets uci,sisfall,local
   python -m training.imu.train_har --synthetic --epochs 3                            # smoke test, no downloads
 
+The model replaces the live one only if its subject-independent test accuracy reaches --min-accuracy
+(default 0.90); otherwise it is written to <out>/rejected/ for inspection and the exit code is 2.
+
 Hardware is picked automatically: NVIDIA CUDA or AMD ROCm (Linux, torch ROCm build) -> "cuda",
 AMD/Intel on Windows via torch-directml -> "dml", Apple -> "mps", else CPU. Force with --device.
 
@@ -113,7 +116,8 @@ def report_md(m: dict, meta: dict) -> str:
              f"Datasets: {', '.join(meta['datasets'])}  ", f"Train windows: {meta['train_windows']}, "
              f"test windows: {meta['test_windows']} (subject-independent split)  ",
              f"Accuracy **{m['accuracy']:.3f}**, macro F1 **{m['macro_f1']:.3f}**, fall sensitivity "
-             f"**{m['fall_sensitivity']:.3f}**, fall specificity **{m['fall_specificity']:.3f}**", "",
+             f"**{m['fall_sensitivity']:.3f}**, fall specificity **{m['fall_specificity']:.3f}**  ",
+             f"Accuracy gate {meta.get('min_accuracy', 0):.0%}: **{'PASSED' if meta.get('passed_gate') else 'FAILED'}**", "",
              "| class | precision | recall | F1 | support |", "|---|---|---|---|---|"]
     for lbl, v in m["per_class"].items():
         lines.append(f"| {lbl} | {v['precision']:.3f} | {v['recall']:.3f} | {v['f1']:.3f} | {v['support']} |")
@@ -127,7 +131,7 @@ def report_md(m: dict, meta: dict) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", type=Path, default=ROOT / "data")
-    ap.add_argument("--datasets", default="", help="comma list of uci,wisdm,kuhar,sisfall,mobiact,local (default all)")
+    ap.add_argument("--datasets", default="", help="comma list of uci,wisdm,kuhar,sisfall,mobiact,pamap2,wisdm2019,upfall,local (default all)")
     ap.add_argument("--synthetic", action="store_true", help="use generated signals (pipeline smoke test only)")
     ap.add_argument("--out", type=Path, default=ROOT / "models" / "har")
     ap.add_argument("--epochs", type=int, default=40)
@@ -137,6 +141,10 @@ def main() -> None:
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "dml", "mps", "cpu"])
     ap.add_argument("--finetune", type=Path, help="start from these .pt weights")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--min-accuracy", type=float, default=0.90,
+                    help="only install the model (into --out) if held-out accuracy reaches this; else it stays in "
+                         "<out>/rejected/ and the exit code is 2")
+    ap.add_argument("--pause-ms", type=float, default=0.0, help="sleep between batches (keeps GPU temps down)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     torch.manual_seed(args.seed)
@@ -181,6 +189,8 @@ def main() -> None:
             opt.step()
             sched.step()
             total += loss.item() * len(idx)
+            if args.pause_ms:
+                time.sleep(args.pause_ms / 1000)
         m, _ = evaluate(model, xte, yte, device) if len(xte) else ({"macro_f1": 0.0, "accuracy": 0.0}, None)
         log.info("epoch %2d  loss %.4f  test acc %.3f  macro-F1 %.3f  (%.1fs)", epoch + 1, total / len(xtr),
                  m["accuracy"], m["macro_f1"], time.time() - t0)
@@ -189,20 +199,26 @@ def main() -> None:
 
     model.load_state_dict(best_state)
     final, _ = evaluate(model.to(device), xte, yte, device) if len(xte) else (metrics(ytr[:0], ytr[:0], len(LABELS)), None)
-    args.out.mkdir(parents=True, exist_ok=True)
-    torch.save(best_state, args.out / "har_tcn.pt")
-    export_onnx(model, args.out / "har_tcn.onnx")
+    passed = args.synthetic or final["accuracy"] >= args.min_accuracy
+    dest = args.out if passed else args.out / "rejected"
+    dest.mkdir(parents=True, exist_ok=True)
+    torch.save(best_state, dest / "har_tcn.pt")
+    export_onnx(model, dest / "har_tcn.onnx")
     meta = {"labels": LABELS, "hz": TARGET_HZ, "window": WINDOW, "channels": CHANNELS,
             "channel_names": ["ax_g", "ay_g", "az_g", "gx_rad_s", "gy_rad_s", "gz_rad_s", "acc_norm_g", "gyro_norm_rad_s"],
             "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "device": dev_name,
             "datasets": sorted(set(data["source"].tolist())), "train_windows": int(len(xtr)),
             "test_windows": int(len(xte)), "metrics": {k: v for k, v in final.items() if k != "confusion"},
-            "synthetic": bool(args.synthetic)}
-    (args.out / "har_tcn.json").write_text(json.dumps(meta, indent=2))
-    (args.out / "report.md").write_text(report_md(final, meta))
-    log.info("saved %s (macro-F1 %.3f, fall sensitivity %.3f)", args.out / "har_tcn.onnx", final["macro_f1"],
-             final["fall_sensitivity"])
-
+            "synthetic": bool(args.synthetic), "min_accuracy": args.min_accuracy, "passed_gate": bool(passed)}
+    (dest / "har_tcn.json").write_text(json.dumps(meta, indent=2))
+    (dest / "report.md").write_text(report_md(final, meta))
+    if passed:
+        log.info("saved %s (accuracy %.3f, macro-F1 %.3f, fall sensitivity %.3f)", dest / "har_tcn.onnx",
+                 final["accuracy"], final["macro_f1"], final["fall_sensitivity"])
+    else:
+        log.warning("accuracy %.3f is below the %.0f%% gate: NOT installed; candidate kept in %s",
+                    final["accuracy"], args.min_accuracy * 100, dest)
+        sys.exit(2)
 
 if __name__ == "__main__":
     main()

@@ -14,6 +14,12 @@ and point --data at a folder containing any of:
       http://sistemic.udea.edu.co/en/research/projects/english-falls/
   MobiAct_Dataset_v2.0/Annotated Data/   MobiAct v2 (Vavoulas et al.), pocket phone, falls + ADLs
       https://bmi.hmu.gr/the-mobifall-and-mobiact-datasets-2/
+  PAMAP2_Dataset/Protocol/subject1xx.dat  PAMAP2 (Reiss & Stricker 2012), 100 Hz IMUs on chest/hand/ankle,
+      cycling + 11 more; CC BY 4.0. https://archive.ics.uci.edu/dataset/231  (PAMAP2_IMU=chest|hand|ankle)
+  wisdm-dataset/raw/phone/accel/data_16xx_accel_phone.txt   WISDM 2019 (Weiss 2019), pocket phone, 20 Hz,
+      acc + gyro, 51 subjects; CC BY 4.0. https://archive.ics.uci.edu/dataset/507
+  UP-Fall/CompleteDataSet.csv       UP-Fall (Martinez-Villasenor et al. 2019), belt IMU, 5 fall types + 6 ADLs,
+      17 subjects. https://sites.google.com/up.edu.mx/har-up/
   imu_dataset/<label>/*.npz         our own recordings (wearable page / operator feedback)
 
 Missing datasets are skipped, so any subset works.
@@ -102,8 +108,9 @@ def load_wisdm(root: Path) -> Iterator[Segment]:
 
 
 # ---------------------------------------------------------------- KU-HAR
-KUHAR_LABELS = {0: "standing", 1: "sitting", 2: "sitting", 3: "standing", 5: "lying", 8: "jumping", 11: "walking",
-                12: "walking", 13: "walking", 14: "running", 15: "upstairs", 16: "downstairs"}
+KUHAR_LABELS = {0: "standing", 1: "sitting", 2: "sitting", 3: "standing", 5: "lying", 6: "getting_up", 7: "picking_up",
+                8: "jumping", 11: "walking", 12: "walking", 13: "walking", 14: "running", 15: "upstairs",
+                16: "downstairs"}
 
 
 def load_kuhar(root: Path) -> Iterator[Segment]:
@@ -188,6 +195,121 @@ def load_mobiact(root: Path) -> Iterator[Segment]:
                 start = i
 
 
+# ---------------------------------------------------------------- PAMAP2
+PAMAP2_LABELS = {1: "lying", 2: "sitting", 3: "standing", 4: "walking", 5: "running", 6: "cycling", 7: "walking",
+                 12: "upstairs", 13: "downstairs", 24: "jumping"}
+PAMAP2_IMU_COL = {"hand": 3, "chest": 20, "ankle": 37}  # first column of each 17-column IMU block
+
+
+def load_pamap2(root: Path) -> Iterator[Segment]:
+    import os
+
+    files = sorted(root.glob("**/PAMAP2_Dataset/Protocol/subject*.dat")) + \
+        sorted(root.glob("**/PAMAP2_Dataset/Optional/subject*.dat"))
+    c0 = PAMAP2_IMU_COL.get(os.environ.get("PAMAP2_IMU", "chest"), 20)
+    for f in files:
+        d = np.loadtxt(f)
+        if d.ndim != 2 or d.shape[1] < 54:
+            continue
+        act = d[:, 1].astype(int)
+        acc = d[:, c0 + 1:c0 + 4] / G  # +-16 g accelerometer, m/s^2
+        gyr = d[:, c0 + 7:c0 + 10]     # rad/s
+        ok = np.isfinite(acc).all(1) & np.isfinite(gyr).all(1)
+        subject = f"pamap{f.stem.replace('subject', '')}"
+        start = 0
+        for i in range(1, len(act) + 1):
+            if i == len(act) or act[i] != act[start]:
+                lbl = PAMAP2_LABELS.get(int(act[start]))
+                sel = np.flatnonzero(ok[start:i]) + start
+                if lbl and len(sel) >= 256:
+                    yield Segment(acc[sel], gyr[sel], 100.0, lbl, subject, "pamap2")
+                start = i
+
+
+# ---------------------------------------------------------------- WISDM 2019 (phone)
+WISDM19_LABELS = {"A": "walking", "B": "running", "D": "sitting", "E": "standing"}
+
+
+def _wisdm19_file(f: Path) -> dict[str, np.ndarray]:
+    rows = []
+    for line in f.read_text(errors="ignore").splitlines():
+        p = line.strip().rstrip(";").split(",")
+        if len(p) >= 6 and p[1] in WISDM19_LABELS:
+            try:
+                rows.append((p[1], float(p[2]), float(p[3]), float(p[4]), float(p[5])))
+            except ValueError:
+                continue
+    out: dict[str, list] = {}
+    for code, t, x, y, z in rows:
+        out.setdefault(code, []).append((t, x, y, z))
+    return {k: np.array(v) for k, v in out.items()}
+
+
+def load_wisdm2019(root: Path) -> Iterator[Segment]:
+    for fa in sorted(root.glob("**/raw/phone/accel/data_*_accel_phone.txt")):
+        subject = fa.stem.split("_")[1]
+        fg = fa.parent.parent / "gyro" / fa.name.replace("accel", "gyro")
+        acc = _wisdm19_file(fa)
+        gyr = _wisdm19_file(fg) if fg.exists() else {}
+        for code, a in acc.items():
+            a = a[np.argsort(a[:, 0])]
+            if len(a) < 128:
+                continue
+            g = None
+            if code in gyr and len(gyr[code]) > 10:
+                gg = gyr[code][np.argsort(gyr[code][:, 0])]
+                j = np.clip(np.searchsorted(gg[:, 0], a[:, 0]), 1, len(gg) - 1)
+                j = np.where(np.abs(gg[j - 1, 0] - a[:, 0]) < np.abs(gg[j, 0] - a[:, 0]), j - 1, j)
+                near = np.abs(gg[j, 0] - a[:, 0]) < 1e8  # within 100 ms (timestamps in ns)
+                if near.mean() > 0.9:
+                    g = gg[j, 1:4]
+            yield Segment(a[:, 1:4] / G, g, 20.0, WISDM19_LABELS[code], f"wisdm19-{subject}", "wisdm2019")
+
+
+# ---------------------------------------------------------------- UP-Fall (belt IMU)
+UPFALL_LABELS = {1: "fall", 2: "fall", 3: "fall", 4: "fall", 5: "fall", 6: "walking", 7: "standing", 8: "sitting",
+                 9: "picking_up", 10: "jumping", 11: "lying"}
+
+
+def load_upfall(root: Path) -> Iterator[Segment]:
+    f = next(iter(sorted(root.glob("**/CompleteDataSet.csv"))), None)
+    if f is None:
+        return
+    from datetime import datetime
+
+    with f.open(newline="") as fh:
+        rd = csv.reader(fh)
+        top, sub = next(rd), next(rd)
+        names, cur = [], ""
+        for h in top:  # sensor names span 3 columns: forward-fill them
+            cur = h.strip() or cur
+            names.append(cur)
+        def cols(name):
+            return [i for i, n in enumerate(names) if n == name]
+        acc_c, gyr_c = cols("BeltAccelerometer")[:3], cols("BeltAngularVelocity")[:3]
+        meta = {n: i for i, n in enumerate(names) if n in ("Subject", "Activity", "Trial")}
+        if len(acc_c) != 3 or len(gyr_c) != 3 or len(meta) != 3:
+            log.warning("UP-Fall: unexpected header in %s", f)
+            return
+        runs: dict[tuple, list] = {}
+        for r in rd:
+            try:
+                key = (int(float(r[meta["Subject"]])), int(float(r[meta["Activity"]])), int(float(r[meta["Trial"]])))
+                ts = datetime.fromisoformat(r[0].strip()).timestamp()
+                runs.setdefault(key, []).append([ts] + [float(r[i]) for i in acc_c + gyr_c])
+            except (ValueError, IndexError):
+                continue
+    for (subj, act, trial), rows in sorted(runs.items()):
+        lbl = UPFALL_LABELS.get(act)
+        d = np.array(rows)
+        if not lbl or len(d) < 32:
+            continue
+        hz = 1.0 / max(float(np.median(np.diff(d[:, 0]))), 1e-3)
+        acc, gyr = d[:, 1:4], np.radians(d[:, 4:7])  # g, deg/s -> rad/s
+        peak = int(np.argmax(np.linalg.norm(acc, axis=1))) if lbl == "fall" else None
+        yield Segment(acc, gyr, float(hz), lbl, f"upfall{subj}", "upfall", peak)
+
+
 # ---------------------------------------------------------------- our own recordings
 def load_local(root: Path) -> Iterator[Segment]:
     base = root if root.name == "imu_dataset" else root / "imu_dataset"
@@ -224,7 +346,8 @@ def _from_samples(smp: list[dict], label: str, subject: str) -> Segment:
 
 
 LOADERS = {"uci": load_uci_har, "wisdm": load_wisdm, "kuhar": load_kuhar, "sisfall": load_sisfall,
-           "mobiact": load_mobiact, "local": load_local}
+           "mobiact": load_mobiact, "pamap2": load_pamap2, "wisdm2019": load_wisdm2019, "upfall": load_upfall,
+           "local": load_local}
 
 
 def load_all(root: Path, names: list[str] | None = None) -> list[Segment]:

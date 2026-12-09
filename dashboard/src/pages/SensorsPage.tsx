@@ -26,7 +26,7 @@ function Tilt({ o }: { o?: { alpha: number; beta: number; gamma: number } }) {
   );
 }
 
-const HAR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall"];
+const HAR_LABELS = ["standing", "sitting", "lying", "walking", "running", "upstairs", "downstairs", "jumping", "fall", "cycling", "picking_up", "getting_up"];
 
 /** Label the wearable's recent signal for the HAR training set (sensor branch: POST /api/sensors/{id}/label). */
 function LabelWindow({ id }: { id: number }) {

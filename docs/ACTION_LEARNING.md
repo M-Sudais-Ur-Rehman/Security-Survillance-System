@@ -18,10 +18,14 @@ phone frame ─► YOLO11-pose + ByteTrack ─► per-track 2 s keypoint window 
 
 ## What it recognises
 
-| Task | Labels (configurable in `.env`) | Unit |
+| Task | Labels | Unit |
 |---|---|---|
-| `action` | standing, walking, running, sitting, lying, falling, hands_up, punching, kicking | one person |
-| `interaction` | no_interaction, talking, handshake, hug, pushing, fighting | two people within 2 body heights |
+| `action` | 32 classes: posture and movement, falling / staggering / medical distress, gestures, punching / kicking / throwing / weapon handling, bag handling, phone use, smoking, ... | one person |
+| `interaction` | 20 classes: approaching, following, talking, handshake, hug, helping, giving object, pushing, fighting, hit with object, knife / gun threat, pickpocketing, snatching, ... | two people within 2 body heights |
+
+The full list, with default alert severities, is in `backend/app/ml/learning/taxonomy.py`; how each class is
+trained from public datasets, and the 90 % accuracy gate, is in [DATASETS.md](DATASETS.md).
+`ACTION_LABELS` / `INTERACTION_LABELS` in `.env` can restrict the list.
 
 Scene rules stay on top of the learned labels: fall (`falling`, or `lying` right after being upright), loitering
 (now only for idle people, so a person punching in place is no longer "loitering"), running, crowd, approach,
@@ -59,7 +63,7 @@ usually takes over. Live predictions are smoothed over time per track, so labels
    in a permanent holdout set when it is first seen, so clips never leak between train and test. The new
    model and the live model are scored on the same holdout set (macro-F1, so rare classes like falling
    count as much as common ones). The new model goes live only if it wins by `ACTION_MIN_IMPROVEMENT` and
-   the holdout set has at least 10 samples. Otherwise it is saved as an inactive version you can still
+   the holdout set has at least 10 samples and its holdout accuracy reaches `ACTION_MIN_ACCURACY` (90 %). Otherwise it is saved as an inactive version you can still
    activate by hand.
 5. **Versioning and rollback.** Every version is kept in `backend/models/actions/<task>/v<N>/` with its metrics,
    per-class F1, most frequent confusions, training data counts and decision. *Activate* on any row, or `v0`
