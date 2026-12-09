@@ -108,8 +108,8 @@ def is_val_group(groups: np.ndarray, frac: float = 0.1, labels: np.ndarray | Non
     return np.isin(groups, list(pick))
 
 
-def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Generator
-           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Generator,
+           caps: dict[str, int] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Indices of the train, validation and test windows (train capped per class, val/test complete)."""
     keep = np.isin(data["label"], classes)
     in_train = keep & (data["split"] == "train")
@@ -121,7 +121,8 @@ def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Ge
         out = []
         for c in classes:
             idx = tr[data["label"][tr] == c]
-            out.append(rng.choice(idx, max_per_class, replace=False) if len(idx) > max_per_class else idx)
+            cap = (caps or {}).get(c, max_per_class)
+            out.append(rng.choice(idx, cap, replace=False) if len(idx) > cap else idx)
         tr = np.sort(np.concatenate(out))
     return tr, va, te
 
@@ -166,7 +167,8 @@ def predict(model, X: np.ndarray, idx: np.ndarray, dev, num_person: int, bs: int
 # ---------------------------------------------------------------- training
 def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: int) -> tuple[dict, dict]:
     rng = np.random.default_rng(args.seed)
-    tr, va, te = select(data, classes, args.max_per_class, rng)
+    caps = {k: int(v) for k, v in (c.split("=", 1) for c in args.cap.split(",") if "=" in c)}
+    tr, va, te = select(data, classes, args.max_per_class, rng, caps)
     if len(va) < 50:  # tiny datasets: fall back to validating on the test split (reported as such)
         va = te
     lab = {c: i for i, c in enumerate(classes)}
@@ -305,6 +307,8 @@ def main() -> None:
     ap.add_argument("--patience", type=int, default=12, help="stop after this many epochs without improvement")
     ap.add_argument("--pause-ms", type=float, default=0.0, help="sleep between batches (keeps GPU temps down)")
     ap.add_argument("--max-per-class", type=int, default=8000)
+    ap.add_argument("--cap", default="", help="per-class train caps overriding --max-per-class, e.g. 'other=24000' "
+                                              "(a big catch-all class keeps the model from over-predicting the rest)")
     ap.add_argument("--min-train", type=int, default=100, help="classes with fewer train windows are skipped")
     ap.add_argument("--min-test", type=int, default=20, help="classes with fewer test windows are skipped")
     ap.add_argument("--min-accuracy", type=float, default=0.90)

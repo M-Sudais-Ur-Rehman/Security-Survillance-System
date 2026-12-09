@@ -192,7 +192,7 @@ def test_merge_and_keep(tmp_path):
             "--min-test", "2", "--min-accuracy", "0"]
     r = subprocess.run(base + ["--merge", "kicking=nonsense"], cwd=BACKEND, capture_output=True, text=True, timeout=300)
     assert r.returncode != 0 and "taxonomy" in r.stderr
-    r = subprocess.run(base + ["--merge", "kicking=punching", "--keep", "falling", "--prune-below", "1.1",
+    r = subprocess.run(base + ["--merge", "kicking=punching", "--cap", "falling=3", "--keep", "falling", "--prune-below", "1.1",
                                "--prune-rounds", "1"], cwd=BACKEND, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr[-2000:]
     import json
