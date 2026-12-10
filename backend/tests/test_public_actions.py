@@ -212,3 +212,10 @@ def test_validation_split_covers_every_class():
     val = is_val_group(groups, 0.1, labels)
     for c in ("hug", "no_interaction"):
         assert val[labels == c].any() and not val[labels == c].all(), c
+
+
+def test_per_label_event_confidence():
+    from app.config import settings
+
+    assert settings.event_min_conf("medical_distress") == 0.75
+    assert settings.event_min_conf("falling") == settings.action_event_min_conf
