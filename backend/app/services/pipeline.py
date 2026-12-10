@@ -375,7 +375,7 @@ class DevicePipeline:
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
             if d.action not in QUIET_ACTIONS and pose_ok(d) and \
-                    (d.action_conf is None or d.action_conf >= settings.action_event_min_conf):
+                    (d.action_conf is None or d.action_conf >= settings.event_min_conf(d.action)):
                 events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
         events += self.anomalies(dets, now, (w, h))
