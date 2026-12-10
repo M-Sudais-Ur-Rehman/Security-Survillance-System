@@ -118,6 +118,9 @@ class OnnxHAR:
         meta_path = path.with_suffix(".json")
         self.meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
         self.labels = self.meta.get("labels", LABELS)
+        # trained with standing/sitting/lying as one "still" class (reported as standing): posture comes from
+        # the wearer's gravity calibration instead (see WearableAnalyzer)
+        self.static_merged = bool(self.meta.get("static_merged", False))
         if self.meta.get("window", WINDOW) != WINDOW or self.meta.get("channels", CHANNELS) != CHANNELS:
             raise ValueError(f"{path.name}: window/channels do not match this server version")
         self.session = create_session(path, device)

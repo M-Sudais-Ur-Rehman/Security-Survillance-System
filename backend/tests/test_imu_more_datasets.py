@@ -90,3 +90,26 @@ def test_har_gate_rejects_below_threshold(tmp_path):
     assert r.returncode == 2, r.stderr[-2000:]
     assert not (out / "har_tcn.onnx").exists() and (out / "rejected" / "har_tcn.onnx").exists()
     assert "FAILED" in (out / "rejected" / "report.md").read_text()
+
+
+def test_split_still_uses_calibrated_posture():
+    from app.ml.imu import split_still
+
+    p = np.full(len(LABELS), 0.0, np.float32)
+    p[LABELS.index("standing")] = 0.7
+    p[LABELS.index("walking")] = 0.3
+    q = split_still(p, "lying")
+    assert q[LABELS.index("lying")] == np.float32(0.7) and q[LABELS.index("standing")] == 0
+    assert abs(q.sum() - 1) < 1e-6
+
+
+def test_har_merge_static_flag(tmp_path):
+    import json
+
+    out = tmp_path / "har"
+    r = subprocess.run([sys.executable, "-m", "training.imu.train_har", "--synthetic", "--epochs", "1", "--out",
+                        str(out), "--device", "cpu", "--merge-static"], cwd=BACKEND, capture_output=True, text=True,
+                       timeout=600)
+    assert r.returncode == 0, r.stderr[-2000:]
+    meta = json.loads((out / "har_tcn.json").read_text())
+    assert meta["static_merged"] and meta["metrics"]["per_class"]["sitting"]["support"] == 0

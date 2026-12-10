@@ -20,7 +20,7 @@ import numpy as np
 
 from .fall import FallDetector
 from .har import ActivityTracker, HeuristicHAR
-from .imu_signal import CHANNELS, G, LABELS, TARGET_HZ, WINDOW, make_features
+from .imu_signal import CHANNELS, G, LABELS, TARGET_HZ, WINDOW, gravity_vector, make_features
 from .types import DetectedEvent
 
 HISTORY_S = 600  # keep 10 min of 50 Hz signal (labelling / feedback export)
@@ -42,6 +42,16 @@ class ImuSnapshot:
     gyro: float  # |w| deg/s (latest)
     raw: dict
     model: str
+
+
+def split_still(p: np.ndarray, posture: str) -> np.ndarray:
+    """A still-merged model puts all still probability on "standing": hand it to the calibrated posture."""
+    p = p.copy()
+    still = sum(float(p[LABELS.index(k)]) for k in ("standing", "sitting", "lying"))
+    for k in ("standing", "sitting", "lying"):
+        p[LABELS.index(k)] = 0.0
+    p[LABELS.index(posture if posture in ("standing", "sitting", "lying") else "standing")] = still
+    return p
 
 
 class WearableAnalyzer:
@@ -175,8 +185,11 @@ class WearableAnalyzer:
                 p = p_heur
                 if self.model is not None:
                     p = self.model.predict(x)
-                    # posture is better from calibrated gravity when the model is unsure among static classes
-                    p = 0.85 * p + 0.15 * p_heur
+                    if getattr(self.model, "static_merged", False):
+                        p = split_still(p, self.heur.posture(gravity_vector(x[0:3].T))[0])
+                    else:
+                        # posture is better from calibrated gravity when the model is unsure among static classes
+                        p = 0.85 * p + 0.15 * p_heur
                 p_fall = float(p[LABELS.index("fall")])
                 self.tracker.update(p)
                 self.posture = self.tracker.label if self.tracker.label in ("standing", "sitting", "lying") else "upright"
