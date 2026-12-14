@@ -45,6 +45,13 @@ docs/             Architecture, API and message formats, DB schema, 7-day plan
 * Optional GPU: AMD/Intel on Windows via DirectML, NVIDIA via CUDA, AMD on Linux via ROCm
   (see [docs/ACTION_LEARNING.md](docs/ACTION_LEARNING.md#hardware-profiles))
 
+## Quick start (one click, Windows)
+
+Double-click **`start.bat`** in the repo folder. The first run creates the Python environment, installs packages,
+downloads models and builds the dashboard (10 to 20 minutes); later runs start in seconds. It then opens
+**http://localhost:8000** (or https if `certs/` exists or mkcert is installed). Log in with `admin` / `admin123`.
+After a `git pull`, run `start.bat -Rebuild` to rebuild the dashboard. `start.bat -NoML` starts without the models.
+
 ## 1. Backend setup (PowerShell)
 
 ```powershell
