@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
+CONTINUITY_S = 3.0     # a track starting this soon after another ended nearby on the same camera is that person
 PROVISIONAL_AFTER = 5  # analysed frames without face/body evidence before an unnamed person gets a number anyway
 TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
 SIMULTANEOUS_S = 2.0   # two cameras "at the same moment"
@@ -167,6 +168,7 @@ class _Track:
     gid: int | None = None
     last_seen: float = 0.0
     n: int = 0                 # frames this track was observed
+    last_box: tuple[float, float, float] | None = None  # (cx, cy, height) at last sighting, for continuity
     provisional: bool = False  # numbered before there was evidence to look for an earlier identity
 
 
@@ -307,6 +309,8 @@ class GlobalReID:
                 t = self.tracks.setdefault(key, _Track())
                 t.last_seen = now
                 t.n += 1
+                x1, y1, x2, y2 = d.bbox
+                t.last_box = ((x1 + x2) / 2, (y1 + y2) / 2, max(y2 - y1, 1.0))
                 emb = getattr(d, "face_embedding", None)
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
@@ -384,7 +388,35 @@ class GlobalReID:
         return {g.gid for g in self.ids.values() for (dev, tr) in g.active
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
 
-    def _match(self, t: _Track, busy: set[int], now: float) -> tuple[int | None, float, str | None, dict]:
+    def _continuity(self, key, t: _Track, busy: set[int], now: float) -> int | None:
+        """The tracker often splits one person into several tracks (turning round, motion blur, a moment
+        hidden behind something): 14 tracks for one person in 4 minutes on the 2026-12-17 test. A new track
+        that starts within CONTINUITY_S of another track on the same camera ending, close to where it ended,
+        is that person: keep the number."""
+        if t.last_box is None:
+            return None
+        cx, cy, h = t.last_box
+        best, best_d = None, None
+        for (dev, tr), o in self.tracks.items():
+            if dev != key[0] or tr == key[1] or o.gid is None or o.last_box is None:
+                continue
+            gap = now - o.last_seen
+            if not (0.15 < gap <= CONTINUITY_S):
+                continue
+            gid = self.resolve(o.gid)
+            if gid not in self.ids or self._held_now(gid, key, now):
+                continue
+            ox, oy, oh = o.last_box
+            dist = math.hypot(cx - ox, cy - oy) / max(oh, h)
+            if dist <= 0.75 + 0.5 * gap and (best_d is None or dist < best_d):
+                best, best_d = gid, dist
+        return best
+
+    def _held_now(self, gid: int, key, now: float) -> bool:
+        """Another track that is in view right now carries this number."""
+        return any(self.tracks.get(k, _Track()).last_seen >= now - 0.15 for k in self.ids[gid].active if k != key)
+
+    def _match(self, t: _Track, busy: set[int], now: float, device_id: int | None = None) -> tuple[int | None, float, str | None, dict]:
         """Best earlier identity for this track from all its evidence: (gid, score, via, scores for the log).
 
         Face first. If the face does not match anyone (a far-away or side-on face gives a weak embedding), the
@@ -408,6 +440,18 @@ class GlobalReID:
                 if not contradicts:
                     return best, s1, "body", info
                 info["body_rejected_by_face"] = True
+            # someone who left this camera in the last minute and comes back: a weaker body match is enough.
+            # On real phone video the same person scored 0.48 median between tracks (0.70 almost never links).
+            if device_id is not None:
+                recent = {g.gid for g in self.ids.values() if g.status == "active" and device_id in g.devices
+                          and now - g.last_seen <= settings.reid_recent_seconds}
+                rb, r1, r2 = self._best(body_sig, "body_sig", busy | (set(self.ids) - recent))
+                info.update(recent_body=round(r1, 3), recent_body2=round(r2, 3))
+                if rb is not None and r1 >= settings.reid_body_recent_threshold and r1 - r2 >= 0.08:
+                    g = self.ids[rb]
+                    if not (face_sig is not None and g.face_sig is not None and g.face_sig.shape == face_sig.shape
+                            and float(g.face_sig @ face_sig) < settings.reid_face_reject):
+                        return rb, r1, "body_recent", info
         return None, 0.0, None, info
 
     def _relink(self, key, t: _Track, device_id: int, now: float) -> None:
@@ -418,7 +462,7 @@ class GlobalReID:
             t.provisional = False
             return
         busy = self._busy(key, device_id, now) | {own.gid}
-        match, score, via, info = self._match(t, busy, now)
+        match, score, via, info = self._match(t, busy, now, key[0])
         # keep trying while evidence grows (a body match may come after a weak face), for a few seconds
         if match is None:
             if t.n > PROVISIONAL_AFTER * 6:
@@ -441,8 +485,12 @@ class GlobalReID:
             if cands:
                 gid, via = max(cands, key=lambda g: g.last_seen).gid, "identity"
         info: dict = {}
+        if gid is None:
+            cont = self._continuity(key, t, busy, now)
+            if cont is not None:
+                gid, via = cont, "continuity"
         if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
-            gid, score, via, info = self._match(t, busy, now)
+            gid, score, via, info = self._match(t, busy, now, device_id)
             if gid is None and d.person_id is None:
                 gid, via = self._new(now).gid, "new"
                 # still allow a later, stronger match (more face or body samples) to fold it into an earlier id

@@ -294,3 +294,19 @@ def test_body_match_when_the_face_is_too_weak_to_match():
     # but a face that clearly belongs to someone else vetoes the body match
     t2 = _Track(faces=[noisy(-g.face_sig, 0.01) for _ in range(3)], bodies=t.bodies)
     assert r._match(t2, set(), 1010)[0] is None
+
+
+def test_tracker_split_keeps_the_number():
+    """One person, the tracker loses them for a moment and starts a new track nearby: same number."""
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)], None, 4000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    d = Detection(track_id=2, bbox=(110, 55, 170, 255), conf=0.9)
+    r.observe(1, "cam1", [d], None, 4000 + 6 * 0.2 + 0.8)
+    assert d.global_id == f"G{first}"
+    # far away and later = not continuity
+    d3 = Detection(track_id=3, bbox=(500, 50, 560, 250), conf=0.9)
+    for i in range(6):
+        r.observe(1, "cam1", [d3], None, 4010 + i * 0.2)
+    assert d3.global_id != f"G{first}"

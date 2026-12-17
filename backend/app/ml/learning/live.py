@@ -199,6 +199,9 @@ class LearnedActionRecognizer:
             return not self.rules.arm_extended(tid)
         if learned == "lying" and rule in ("walking", "running"):
             return True
+        if learned in ("falling", "lying") and rule in ("standing", "walking", "running", "sitting") \
+                and self.rules.posture_sure.get(tid, False):
+            return True  # the geometry clearly sees an upright or seated body
         return False
 
     @property

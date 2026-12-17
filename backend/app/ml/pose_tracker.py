@@ -32,7 +32,7 @@ from ..config import settings
 from .types import Detection
 
 log = logging.getLogger(__name__)
-TRACK_BUFFER_SECONDS = 4.0
+TRACK_BUFFER_SECONDS = 6.0  # longer: short losses (turning, blur) at ~8 fps split one person into many tracks
 
 try:
     from ultralytics import YOLO

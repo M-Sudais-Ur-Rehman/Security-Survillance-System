@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     reid_enabled: bool = True
     reid_face_threshold: float = 0.45   # track-averaged ArcFace similarity to link two sightings
     reid_body_threshold: float = 0.70   # body re-ID similarity to link two sightings (body model installed)
+    reid_body_recent_threshold: float = 0.45  # weaker body match accepted for people who left this camera recently
+    reid_recent_seconds: float = 60.0
     reid_face_reject: float = 0.10      # a body match is refused when the faces are this dissimilar
     reid_window_minutes: float = 30.0   # live tracks bind to an identity seen within this window first
     # Persistent identities + duplicate detection (app/ml/reid.py, app/api/identities.py)

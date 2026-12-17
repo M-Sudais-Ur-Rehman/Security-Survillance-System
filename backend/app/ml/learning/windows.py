@@ -25,6 +25,7 @@ import numpy as np
 WINDOW_SECONDS = 2.0
 T_STEPS = 32
 MIN_VIS = 0.3
+VIS_ON = 0.95  # value of the visibility channel for every joint seen (NTU 'tracked')
 V = 17
 FLIP_INDEX = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
 L_SH, R_SH, L_WR, R_WR, L_HIP, R_HIP, L_ANK, R_ANK = 5, 6, 9, 10, 11, 12, 15, 16
@@ -145,7 +146,11 @@ def stgcn_input(w: dict, steps: int = T_STEPS) -> np.ndarray:
     both = np.zeros_like(ok)
     both[1:] = ok[1:] & ok[:-1]
     vel[~both] = 0.0
-    x = np.concatenate([xy0, (vis * ok)[..., None], vel / 5.0], axis=-1)  # (T,P,V,5)
+    # Visibility is a presence flag, not the detector's confidence. NTU's Kinect skeletons (most of the training
+    # data) carry 0.95 for tracked and 0.5 for inferred joints, and inferred joints are common when people lie
+    # or fall. YOLO reports 0.5-0.8 for ordinary visible limbs, so live upright people looked "inferred" and the
+    # model said lying/falling on 87% of frames (2026-12-17 live test). Same value for every visible joint.
+    x = np.concatenate([xy0, (ok * VIS_ON)[..., None].astype(np.float32), vel / 5.0], axis=-1)  # (T,P,V,5)
     return np.ascontiguousarray(x.transpose(3, 0, 2, 1), dtype=np.float32)  # (5,T,V,P)
 
 
