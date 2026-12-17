@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Clock, Download, Film, Filter, Play, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Clock, Download, Film, Filter, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { authUrl, del, EventRow, fmtTs, parseTs, Recording, timeAgo } from "@/lib/api";
+import { api, authUrl, del, EventRow, fmtTs, parseTs, Recording, timeAgo } from "@/lib/api";
 import { isAdmin, useAuth } from "@/lib/auth";
 import { useApi } from "@/lib/hooks";
 import { go, useLive } from "@/lib/live";
@@ -13,10 +13,14 @@ import EventItem from "@/components/EventItem";
 const dur = (r: Recording) => (r.ended_at ? Math.max(0, Math.round((parseTs(r.ended_at).getTime() - parseTs(r.started_at).getTime()) / 1000)) : null);
 const fmtDur = (s: number | null) => (s == null ? "live" : s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`);
 
+const PAGE = 30;
+
+// A still JPEG poster, loaded only when it scrolls into view. Never a <video> here: a page of video
+// previews makes the browser open and decode every clip at once and the whole tab freezes.
 function Thumb({ r }: { r: Recording }) {
   const [err, setErr] = useState(false);
   if (!r.ended_at || err) return <div className="grid h-full w-full place-items-center bg-gradient-to-br from-slate-900 to-black text-slate-600"><Film size={28} /></div>;
-  return <video preload="metadata" muted src={`${authUrl(`/api/recordings/${r.id}/video`)}#t=0.5`} onError={() => setErr(true)} className="h-full w-full object-cover" />;
+  return <img loading="lazy" decoding="async" alt="" src={authUrl(`/api/recordings/${r.id}/thumb`)} onError={() => setErr(true)} className="h-full w-full object-cover" />;
 }
 
 export default function RecordingsPage() {
@@ -25,24 +29,28 @@ export default function RecordingsPage() {
   const [f, setF] = useState({ device: "", trigger: "", since: "", until: "" });
   const [view, setView] = useState<"grid" | "list">("grid");
   const [playing, setPlaying] = useState<Recording | null>(null);
-  const q = useMemo(() => {
-    const p = new URLSearchParams({ limit: "300" });
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [f]);
+  const filters = useMemo(() => {
+    const p = new URLSearchParams();
     if (f.device) p.set("device_id", f.device);
     if (f.trigger) p.set("trigger", f.trigger);
     if (f.since) p.set("since", new Date(f.since).toISOString());
     if (f.until) p.set("until", new Date(f.until).toISOString());
     return p.toString();
   }, [f]);
-  const { data: rows = [], reload, loading, error } = useApi<Recording[]>(`/api/recordings?${q}`);
+  const { data: rows = [], reload, loading, error } = useApi<Recording[]>(`/api/recordings?${filters}&limit=${PAGE}&offset=${page * PAGE}`);
+  const { data: total } = useApi<{ count: number; seconds: number }>(`/api/recordings/count?${filters}`);
+  const pages = Math.max(1, Math.ceil((total?.count ?? 0) / PAGE));
   const { data: linked = [] } = useApi<EventRow[]>(playing ? `/api/events?device_id=${playing.device_id}&since=${encodeURIComponent(new Date(parseTs(playing.started_at).getTime() - 15000).toISOString())}${playing.ended_at ? `&until=${encodeURIComponent(new Date(parseTs(playing.ended_at).getTime() + 5000).toISOString())}` : ""}&limit=50` : null, [playing?.id]);
   const name = (id: number) => devices.find((d) => d.id === id)?.name ?? `Device ${id}`;
   const [params, setParams] = useSearchParams(); // ?play=<id> from an alert's "Open clip"
   useEffect(() => {
     const want = Number(params.get("play"));
-    const r = want && rows.find((x) => x.id === want);
-    if (r) { setPlaying(r); params.delete("play"); setParams(params, { replace: true }); }
-  }, [rows, params]); // eslint-disable-line react-hooks/exhaustive-deps
-  const totalSec = rows.reduce((n, r) => n + (dur(r) ?? 0), 0);
+    if (!want) return;
+    params.delete("play"); setParams(params, { replace: true });
+    api<Recording>(`/api/recordings/${want}`).then(setPlaying).catch(() => toast("That clip is no longer available"));
+  }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function remove(r: Recording) {
     if (!confirm(`Delete recording #${r.id}? This removes the video file.`)) return;
@@ -51,7 +59,7 @@ export default function RecordingsPage() {
 
   return (
     <div className="p-4 lg:p-6">
-      <PageHeader title="Recordings" subtitle={`${rows.length} clips · ${fmtDur(totalSec)} of footage`} icon={<Film size={20} />}
+      <PageHeader title="Recordings" subtitle={`${total?.count ?? rows.length} clips · ${fmtDur(total?.seconds ?? 0)} of footage`} icon={<Film size={20} />}
         actions={<Tabs value={view} onChange={setView} tabs={[{ value: "grid", label: "Grid" }, { value: "list", label: "List" }]} />} />
       <Card className="mb-5 flex flex-wrap items-end gap-3 p-3">
         <Filter size={16} className="mb-2.5 text-slate-500" />
@@ -93,6 +101,14 @@ export default function RecordingsPage() {
             </button>
           ))}
         </Card>
+      )}
+
+      {pages > 1 && (
+        <div className="mt-5 flex items-center justify-center gap-3 text-sm text-slate-400">
+          <Button variant="outline" disabled={page === 0} onClick={() => setPage(page - 1)}><ChevronLeft size={14} /> Newer</Button>
+          <span>Page {page + 1} of {pages}</span>
+          <Button variant="outline" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>Older <ChevronRight size={14} /></Button>
+        </div>
       )}
 
       <Modal open={!!playing} onClose={() => setPlaying(null)} wide title={playing && `${name(playing.device_id)} · ${fmtTs(playing.started_at)}`}

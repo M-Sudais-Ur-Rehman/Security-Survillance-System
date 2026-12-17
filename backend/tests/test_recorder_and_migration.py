@@ -71,3 +71,49 @@ def test_pulled_source_frames_coalesce_when_the_loop_is_busy():
     assert len(calls) == 1
     calls[0][0]()
     assert got == [bytes([999 % 256])]
+
+
+def test_writer_saves_poster_and_old_clips_get_one(tmp_path):
+    from app.services.recorder import ensure_thumb, thumb_path
+    img = np.zeros((480, 640, 3), np.uint8)
+    img[100:300, 200:400] = (0, 200, 0)
+    jpeg = cv2.imencode(".jpg", img)[1].tobytes()
+    w = _Writer(tmp_path / "a.mp4", fps=10)
+    for i in range(20):
+        w.write(jpeg, 1000.0 + i * 0.1)
+    w.close()
+    poster = thumb_path(tmp_path / "a.mp4")
+    assert poster.exists()
+    assert cv2.imread(str(poster)).shape[1] == 320  # small: the list loads 30 of these
+    with open(tmp_path / "a.mp4", "rb") as f:  # faststart: the index comes before the video data
+        head = f.read(4096)
+    assert head.find(b"moov") != -1 and (head.find(b"mdat") == -1 or head.find(b"moov") < head.find(b"mdat"))
+    poster.unlink()
+    assert ensure_thumb(tmp_path / "a.mp4") == poster and poster.exists()  # made once for an old clip
+    assert ensure_thumb(tmp_path / "missing.mp4") is None
+
+
+def test_recordings_api_pages_and_counts(tmp_path):
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from app.db import SessionLocal
+    from app.main import app
+    from app.models import Device, Recording
+    with TestClient(app) as c:
+        tok = c.post("/api/auth/login", data={"username": "admin", "password": "admin123"}).json()["access_token"]
+        h = {"Authorization": f"Bearer {tok}"}
+        with SessionLocal() as db:
+            dev = Device(name="rec-test", kind="file", token="rec-test-token", enabled=False)
+            db.add(dev); db.commit()
+            t0 = datetime.now(timezone.utc)
+            for i in range(35):
+                db.add(Recording(device_id=dev.id, started_at=t0 - timedelta(minutes=i), ended_at=t0,
+                                 path=str(tmp_path / f"{i}.mp4"), trigger="event", frames=100))
+            db.commit()
+            dev_id = dev.id
+        page1 = c.get(f"/api/recordings?device_id={dev_id}&limit=30&offset=0", headers=h).json()
+        page2 = c.get(f"/api/recordings?device_id={dev_id}&limit=30&offset=30", headers=h).json()
+        assert len(page1) == 30 and len(page2) == 5 and not {r["id"] for r in page1} & {r["id"] for r in page2}
+        assert c.get(f"/api/recordings/count?device_id={dev_id}", headers=h).json()["count"] == 35
+        assert c.get(f"/api/recordings/{page2[0]['id']}", headers=h).json()["id"] == page2[0]["id"]
+        assert c.get(f"/api/recordings/{page2[0]['id']}/thumb", headers=h).status_code == 404  # no file
