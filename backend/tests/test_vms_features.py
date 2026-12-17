@@ -86,3 +86,15 @@ def test_reid_links_same_face_across_cameras_not_others():
     assert [(e.type, e.data["global_id"], e.data["from_name"]) for e in events] == [("seen_again", "G1", "gate")]
     people = r.recent(10**9)
     assert len(people) == 2 and {s["device_name"] for s in people[-1]["sightings"]} | {s["device_name"] for s in people[0]["sightings"]} >= {"gate", "lobby"}
+
+
+def test_auto_login_only_when_auth_disabled(monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.config import settings
+    from app.main import app
+    with TestClient(app) as c:
+        assert c.post("/api/auth/auto").status_code == 404
+        monkeypatch.setattr(settings, "auth_disabled", True)
+        r = c.post("/api/auth/auto")
+        assert r.status_code == 200 and r.json()["user"]["role"] == "admin"
+        assert c.get("/api/auth/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"}).status_code == 200

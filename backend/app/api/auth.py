@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .. import audit
+from ..config import settings
 from ..db import get_db
 from ..deps import get_current_user, require_role
 from ..models import User
@@ -22,6 +23,20 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
                      status=401, ip=ip)
         raise HTTPException(401, "Wrong username or password")
     audit.record("auth.login", user_id=user.id, username=user.username, method="POST", path="/api/auth/login", ip=ip)
+    return TokenOut(access_token=create_access_token(user.id, user.role), user=UserOut.model_validate(user))
+
+
+@router.post("/auto", response_model=TokenOut)
+def auto_login(request: Request, db: Session = Depends(get_db)):
+    """AUTH_DISABLED=true: the portal opens without a login page, signed in as the first active admin.
+    For a closed demo or test network only; anyone who can reach the server gets admin rights."""
+    if not settings.auth_disabled:
+        raise HTTPException(404, "Login required")
+    user = db.scalar(select(User).where(User.role == "admin", User.is_active.is_(True)).order_by(User.id))
+    if not user:
+        raise HTTPException(503, "No admin account")
+    audit.record("auth.auto_login", user_id=user.id, username=user.username, method="POST", path="/api/auth/auto",
+                 ip=request.client.host if request.client else None)
     return TokenOut(access_token=create_access_token(user.id, user.role), user=UserOut.model_validate(user))
 
 

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     face_every_n: int = 1          # run the face detector every N analysed frames
 
     # Cross-camera re-identification (app/ml/reid.py)
+    auth_disabled: bool = False       # true = no login page (closed test network only: everyone is admin)
     debug_dump_dir: str = ""          # diagnostics: dump per-frame detections + some JPEGs here (empty = off)
     debug_dump_seconds: float = 180.0
     reid_enabled: bool = True
