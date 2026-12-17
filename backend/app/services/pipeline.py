@@ -360,6 +360,12 @@ class DevicePipeline:
             self.last_det_ts = time.time()
             if self.latest is item:  # nothing newer arrived: show this frame with its exact detections
                 self._publish_frame(item, self.last_dets, live=False)
+            if settings.debug_dump_dir:
+                try:
+                    from . import debug_dump
+                    debug_dump.dump(self.device_id, dets, events, item.jpeg, time.time())
+                except Exception:
+                    log.exception("debug dump failed")
             for hook in frame_hooks:
                 try:
                     hook(self.device_id, dets, events, time.time())

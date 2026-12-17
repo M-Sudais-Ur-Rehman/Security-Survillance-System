@@ -166,6 +166,7 @@ class LearnedActionRecognizer:
                     i = int(s.argmax())
                     rule = d.action
                     d.action, d.action_conf = clf.classes[i], float(s[i])
+                    d.rule_action, d.model_action = rule, d.action
                     if self._geometry_wins(d.track_id, rule, d.action):
                         d.action = rule
                         d.action_conf = float(s[clf.classes.index(rule)]) if rule in clf.classes else None

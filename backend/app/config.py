@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     face_every_n: int = 1          # run the face detector every N analysed frames
 
     # Cross-camera re-identification (app/ml/reid.py)
+    debug_dump_dir: str = ""          # diagnostics: dump per-frame detections + some JPEGs here (empty = off)
+    debug_dump_seconds: float = 180.0
     reid_enabled: bool = True
     reid_face_threshold: float = 0.45   # track-averaged ArcFace similarity to link two sightings
     reid_body_threshold: float = 0.70   # only used if models/reid.onnx (person re-ID network) exists
