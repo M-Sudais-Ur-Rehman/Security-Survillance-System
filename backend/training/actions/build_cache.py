@@ -9,6 +9,7 @@
   python -m training.actions.build_cache --dataset ntu120 --raw nturgbd_skeletons_s001_to_s017.zip \
          --raw nturgbd_skeletons_s018_to_s032.zip                   # raw Kinect release, read from the zips
   python -m training.actions.build_cache --dataset local          # our own recordings / reviewed events
+  python -m training.actions.build_cache --dataset chad --root D:\\datasets\\CHAD_Meta   # real CCTV, normal people
 
 Both tasks (action = one person, interaction = two people) are built unless --task is given. NTU120
 contains all of NTU60, so only use one of them. Needs about 2x the pickle size in RAM (NTU120: ~16 GB).
@@ -30,7 +31,9 @@ DEFAULT_CACHE = ROOT / "data" / "skeleton_cache"
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dataset", required=True, choices=["ntu60", "ntu120", "hmdb51", "ucf101", "k400", "local"])
+    ap.add_argument("--dataset", required=True, choices=["ntu60", "ntu120", "hmdb51", "ucf101", "k400", "local", "chad"])
+    ap.add_argument("--root", type=Path, help="CHAD_Meta folder (annotations/, anomaly_labels/, splits/)")
+    ap.add_argument("--max-per-video", type=int, default=40, help="CHAD: windows kept per video")
     ap.add_argument("--pkl", type=Path, help="the dataset's 2-D skeleton pickle")
     ap.add_argument("--raw", type=Path, action="append",
                     help="NTU raw Kinect skeleton zip or folder (repeat for both release zips), instead of --pkl")
@@ -45,6 +48,13 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 
+    if args.dataset == "chad":
+        from training.actions import chad
+
+        if not args.root or not args.root.exists():
+            raise SystemExit(f"--root not found: {args.root}")
+        chad.build_cache(args.root, args.cache, max_per_video=args.max_per_video, fps=args.fps)
+        return
     tasks = [args.task] if args.task else ["action", "interaction"]
     data = None
     if args.raw:
