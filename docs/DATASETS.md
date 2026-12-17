@@ -60,6 +60,14 @@ live ones. The PYSKL / MMAction2 2-D pickles were extracted with HRNet, a strong
 | RWF-2000 | real CCTV fights vs non-fights | 2,000 clips | non-commercial; signed agreement | **Yes: agreement form** |
 | Hockey Fight | fighting / no fighting | 1,000 clips | research; Kaggle / Academic Torrents | Kaggle account (or torrent) |
 | UCF-Crime | 13 crime types, video-level labels | 1,900 videos, 128 h, ~100 GB | research; Dropbox links on the CRCV page | No (but no skeleton labels; see section 5) |
+| **CHAD** (Charlotte Anomaly Dataset, `CHAD_Meta`) | real parking-lot CCTV (4 cameras): people walking, standing, loitering as "normal" negatives; per-person boxes, keypoints and re-ID ids; frame-level anomaly flags only | 412 videos, 1.15 M frames | research; commercial use: invent@charlotte.edu. Google Drive links on github.com/TeCSAR-UNCC/CHAD | No |
+
+Domain matters more than size (lesson of 2026-12-17): a model trained on Kinect / lab skeletons plus falls that
+were the only clips extracted with YOLO learned "YOLO-looking skeleton = fall" and called 96 % of live people
+falling, while scoring 91.6 % on NTU holdout. So every round now also needs everyday clips from real cameras:
+CHAD (`build_cache --dataset chad --root .../CHAD_Meta`, normal windows labelled by the rules where they agree for
+90 % of the window, else "other"), Le2i including its pre-fall frames (`import_videos.py --preset le2i`), and the
+operator's own labelled clips. A model is promoted only if it also beats the rules on a replayed live capture.
 
 ### Wearable (IMU)
 
