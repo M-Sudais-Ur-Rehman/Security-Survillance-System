@@ -38,7 +38,7 @@ if (-not (Test-Path $envFile)) { Copy-Item (Join-Path $backend ".env.example") $
 Push-Location $backend
 if (-not $NoML -and -not (Test-Path (Join-Path $backend "models\.downloaded"))) {
     Write-Host "== Downloading models (first run only) ==" -ForegroundColor Cyan
-    & $venvPy scripts\download_models.py --small
+    & $venvPy scripts\download_models.py --small --reid
     if ($LASTEXITCODE -eq 0) { New-Item -ItemType File -Force -Path (Join-Path $backend "models\.downloaded") | Out-Null }
     else { Write-Host "Model download had errors; the server still starts and fetches YOLO on first use." -ForegroundColor Yellow }
 }

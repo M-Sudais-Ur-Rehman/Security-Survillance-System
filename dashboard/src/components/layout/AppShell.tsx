@@ -9,7 +9,7 @@ import { unlockAudio } from "@/lib/sound";
 import { cn, sevStyle, titleCase } from "@/lib/utils";
 import { timeAgo } from "@/lib/api";
 import { Kbd, SeverityBadge } from "@/components/ui";
-import { allowed, NAV } from "./nav";
+import { ALL_NAV, allowed, NAV } from "./nav";
 import CommandPalette from "./CommandPalette";
 
 function Clock() {
@@ -155,7 +155,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const online = useLive((s) => s.online);
   const [prefs, setPrefs] = usePrefs();
   const loc = useLocation();
-  const current = NAV.flatMap((g) => g.items).find((i) => (i.to === "/" ? loc.pathname === "/" : loc.pathname.startsWith(i.to)));
+  const current = ALL_NAV.flatMap((g) => g.items).find((i) => (i.to === "/" ? loc.pathname === "/" : loc.pathname.startsWith(i.to)));
 
   useEffect(() => { localStorage.setItem("cc.sidebar", collapsed ? "1" : "0"); }, [collapsed]);
   useEffect(() => {
@@ -186,7 +186,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
         <header className="print:hidden flex h-16 shrink-0 items-center gap-3 border-b border-line bg-bg-soft/70 px-4 backdrop-blur lg:px-6">
           <button aria-label="Open navigation" className="rounded-md p-1.5 text-slate-400 hover:bg-white/5 lg:hidden" onClick={() => setMobileOpen(true)}><Menu size={20} /></button>
           <div className="hidden min-w-0 sm:block">
-            <div className="text-[10px] uppercase tracking-[.18em] text-slate-500">{NAV.find((g) => g.items.includes(current!))?.section ?? "Command"}</div>
+            <div className="text-[10px] uppercase tracking-[.18em] text-slate-500">{ALL_NAV.find((g) => g.items.includes(current!))?.section ?? "Command"}</div>
             <div className="truncate text-sm font-semibold text-white">{current?.label ?? "Command Center"}</div>
           </div>
           <button onClick={() => setPaletteOpen(true)}

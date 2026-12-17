@@ -50,6 +50,7 @@ log = logging.getLogger(__name__)
 MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
+PROVISIONAL_AFTER = 5  # analysed frames without face/body evidence before an unnamed person gets a number anyway
 TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
 SIMULTANEOUS_S = 2.0   # two cameras "at the same moment"
 CONFLICT_COOLDOWN = 600.0
@@ -145,30 +146,52 @@ class _Track:
     bodies: list[np.ndarray] = field(default_factory=list)
     gid: int | None = None
     last_seen: float = 0.0
+    n: int = 0                 # frames this track was observed
+    provisional: bool = False  # numbered before there was evidence to look for an earlier identity
 
 
 class BodyEncoder:
-    """Optional person re-ID network (ONNX, NCHW 256x128, ImageNet normalisation)."""
+    """Optional person re-ID network: links people whose face is not visible (back to the camera, far away).
+
+    Two formats, the first found wins:
+      * MODELS_DIR/reid.onnx: OSNet-style ONNX, NCHW 256x128 RGB, ImageNet normalisation (onnxruntime)
+      * MODELS_DIR/reid/person-reidentification-retail-0288.xml (+ .bin): Intel Open Model Zoo, Apache-2.0,
+        NCHW 256x128 BGR 0..255 without normalisation (OpenVINO, CPU). scripts/download_models.py --reid fetches it.
+    """
+    OMZ_NAME = "person-reidentification-retail-0288"
 
     def __init__(self) -> None:
         self.session = None
-        path = settings.models_dir / "reid.onnx"
-        if not path.exists():
-            return
+        self.kind = None
+        onnx_path = settings.models_dir / "reid.onnx"
+        ov_path = settings.models_dir / "reid" / f"{self.OMZ_NAME}.xml"
         try:
-            import onnxruntime as ort
+            if onnx_path.exists():
+                import onnxruntime as ort
 
-            from .face import onnx_providers
-            self.session = ort.InferenceSession(str(path), providers=onnx_providers())
-            self.input = self.session.get_inputs()[0].name
-            log.info("Body re-ID model loaded: %s", path)
+                from .face import onnx_providers
+                self.session = ort.InferenceSession(str(onnx_path), providers=onnx_providers())
+                self.input = self.session.get_inputs()[0].name
+                self.kind = "onnx"
+                log.info("Body re-ID model loaded: %s", onnx_path)
+            elif ov_path.exists():
+                import openvino as ov
+                self.session = ov.Core().compile_model(str(ov_path), "CPU")
+                self.kind = "openvino"
+                log.info("Body re-ID model loaded (OpenVINO, CPU): %s", ov_path)
         except Exception:
-            log.exception("could not load %s", path)
+            log.exception("could not load the body re-ID model")
             self.session = None
 
     def __call__(self, crops: list[np.ndarray]) -> list[np.ndarray]:
         if self.session is None or not crops:
             return []
+        if self.kind == "openvino":
+            out = []
+            for c in crops:  # this model takes batch 1
+                x = cv2.resize(c, (128, 256)).transpose(2, 0, 1)[None].astype(np.float32)
+                out.append(_norm(np.asarray(self.session([x])[0]).reshape(-1)))
+            return out
         mean, std = np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225])
         batch = np.stack([((cv2.resize(c, (128, 256))[:, :, ::-1] / 255.0 - mean) / std).transpose(2, 0, 1)
                           for c in crops]).astype(np.float32)
@@ -262,6 +285,7 @@ class GlobalReID:
                 key = (device_id, d.track_id)
                 t = self.tracks.setdefault(key, _Track())
                 t.last_seen = now
+                t.n += 1
                 emb = getattr(d, "face_embedding", None)
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
@@ -284,6 +308,8 @@ class GlobalReID:
                     t.gid = self.resolve(t.gid)
                     if t.gid not in self.ids:
                         t.gid = None
+                if t.gid is not None and t.provisional and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
+                    self._relink(key, t, device_id, now)
                 if t.gid is None:
                     ev = self._assign(key, t, d, device_id, now)
                     if ev:
@@ -309,10 +335,37 @@ class GlobalReID:
                 log.exception("could not write %s", path)
         return events
 
-    def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
-        # ids bound to another live track on the same camera cannot be this person
-        busy = {g.gid for g in self.ids.values() for (dev, tr) in g.active
+    def _busy(self, key, device_id: int, now: float) -> set[int]:
+        """Ids bound to another live track on the same camera: they cannot be this person."""
+        return {g.gid for g in self.ids.values() for (dev, tr) in g.active
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
+
+    def _relink(self, key, t: _Track, device_id: int, now: float) -> None:
+        """A provisional number got its first real evidence (face or body): if it matches someone seen before,
+        this is that person coming back, so the fresh number is folded into the earlier one."""
+        t.provisional = False
+        own = self.ids.get(t.gid) if t.gid else None
+        if own is None:
+            return
+        busy = self._busy(key, device_id, now) | {own.gid}
+        match = None
+        if len(t.faces) >= MIN_FACE_OBS:
+            best, s1, s2 = self._best(_norm(np.mean(t.faces, axis=0)), "face_sig", busy)
+            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
+                match = best
+        elif len(t.bodies) >= MIN_BODY_OBS:
+            best, s1, s2 = self._best(_norm(np.mean(t.bodies, axis=0)), "body_sig", busy,
+                                      since=now - settings.reid_window_minutes * 60)
+            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
+                match = best
+        if match is None or match in own.distinct or own.person_id is not None:
+            return
+        keep = self.ids[match]
+        self._merge(keep, own, now)
+        t.gid = keep.gid
+
+    def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
+        busy = self._busy(key, device_id, now)
         gid, score, via = None, 0.0, None
         if d.person_id is not None:  # enrolled identity: strongest cue
             cands = [g for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy and g.status == "active"]
@@ -334,6 +387,12 @@ class GlobalReID:
                 gid, via = self._new(now).gid, "new"
         if gid is None and d.person_id is not None:
             gid, via = self._new(now).gid, "new"
+        if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS:
+            # no face or body evidence yet (back to the camera, no body re-ID model, small in the frame): give the
+            # person a number now so every unnamed person on screen is numbered; _relink folds it into an earlier
+            # identity if evidence turns up later.
+            gid, via = self._new(now).gid, "new"
+            t.provisional = True
         if gid is None:
             return None
         t.gid = gid

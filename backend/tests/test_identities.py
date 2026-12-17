@@ -235,3 +235,29 @@ def test_identity_api_persistence_and_operator_tools():
     ev = see(fresh, 4, 1, alice, T + 400)
     assert ev and ev[0].data["global_id"] == "G1"
     assert ga == 1
+
+
+def test_unnamed_person_without_face_still_gets_a_number():
+    """2026-12-17 review: people with their back to the camera (no face, no body model) had no number."""
+    r = new_reid()
+    d = None
+    for i in range(6):
+        d = det(4)
+        r.observe(1, "cam1", [d], None, 2000 + i * 0.2)
+    assert d.global_id == "G1"
+
+
+def test_returning_person_gets_the_same_number_back():
+    """Numbered first without evidence, then the face shows: the person seen earlier keeps their number."""
+    r = new_reid()
+    alice = person()
+    see(r, 1, 1, alice, 1000)                              # G1, seen with face, then leaves
+    for i in range(6):                                     # comes back, back to the camera at first
+        r.observe(1, "cam1", [det(9)], None, 1100 + i * 0.2)
+    assert r.tracks[(1, 9)].provisional
+    d = None
+    for i in range(3):                                     # turns round
+        d = det(9, noisy(alice))
+        r.observe(1, "cam1", [d], None, 1102 + i * 0.2)
+    assert d.global_id == "G1"
+    assert [g.gid for g in r.ids.values()] == [1]

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .fall import FallDetector
-from .har import ActivityTracker, HeuristicHAR
+from .har import ActivityTracker, HeuristicHAR, fuse
 from .imu_signal import CHANNELS, G, LABELS, TARGET_HZ, WINDOW, make_features
 from .types import DetectedEvent
 
@@ -174,9 +174,7 @@ class WearableAnalyzer:
                 p_heur = self.heur.predict(x)
                 p = p_heur
                 if self.model is not None:
-                    p = self.model.predict(x)
-                    # posture is better from calibrated gravity when the model is unsure among static classes
-                    p = 0.85 * p + 0.15 * p_heur
+                    p = fuse(self.model.predict(x), p_heur, x, calibrated=self.heur.upright is not None)
                 p_fall = float(p[LABELS.index("fall")])
                 self.tracker.update(p)
                 self.posture = self.tracker.label if self.tracker.label in ("standing", "sitting", "lying") else "upright"

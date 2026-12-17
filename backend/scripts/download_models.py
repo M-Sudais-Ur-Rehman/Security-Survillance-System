@@ -2,6 +2,8 @@
 
   python scripts/download_models.py            # pose + both face packs + OpenCV fallback
   python scripts/download_models.py --small    # CPU-only laptop: skip the large buffalo_l pack
+  python scripts/download_models.py --reid     # also the body re-ID model (keeps numbers for people whose
+                                               # face is not visible; Intel Open Model Zoo, Apache-2.0)
 
 Face packs (InsightFace, ONNX):  buffalo_s = SCRFD-500M + MobileFaceNet (fast, CPU)
                                  buffalo_l = SCRFD-10G + ArcFace R50 (accurate, GPU)
@@ -27,6 +29,9 @@ PACKS = {
     "buffalo_l": ("https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
                   ["det_10g.onnx", "w600k_r50.onnx"]),
 }
+REID_NAME = "person-reidentification-retail-0288"
+REID_BASE = ("https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/"
+             f"{REID_NAME}/FP16/{REID_NAME}")
 
 
 def fetch(url: str, dest: Path) -> None:
@@ -39,8 +44,18 @@ def fetch(url: str, dest: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--small", action="store_true", help="skip buffalo_l (large, GPU-oriented)")
+    ap.add_argument("--reid", action="store_true", help="also fetch the body re-ID model (OpenVINO, CPU)")
     args = ap.parse_args()
     MODELS.mkdir(exist_ok=True)
+    if args.reid:
+        folder = MODELS / "reid"
+        folder.mkdir(exist_ok=True)
+        for ext in (".xml", ".bin"):
+            dest = folder / f"{REID_NAME}{ext}"
+            if dest.exists():
+                print(f"ok   {dest.name}")
+            else:
+                fetch(REID_BASE + ext, dest)
     for name, url in FILES.items():
         dest = MODELS / name
         if dest.exists():

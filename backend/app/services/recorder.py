@@ -100,12 +100,34 @@ class DeviceRecorder:
         self.writer: _Writer | None = None
         self.recording_id: int | None = None
         self.stop_at: float | None = None  # for event clips; None = manual (until stopped)
-        self.lock = threading.Lock()
+        self.lock = threading.Lock()   # the writer and the ring; held by the worker while it encodes
+        self.state = threading.Lock()  # recording_id / stop_at only; never held while encoding, so the event
+        #                                loop (start/extend a clip) never waits behind a slow ffmpeg write
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"rec{device_id}")
+        # Frames waiting for the worker. The executor's queue has no limit: when H.264 encoding is slower than
+        # the camera (busy CPU, several cameras recording) every waiting JPEG stays in memory, and the server
+        # grew by gigabytes in minutes. Past this backlog new frames are dropped (the clip gets a lower frame
+        # rate instead of the machine running out of memory).
+        self.max_pending = max(int(fps * 2), 10)
+        self.pending = 0
+        self.dropped = 0
+        self._pending_lock = threading.Lock()
 
     def submit(self, jpeg: bytes) -> None:
         """Called from the event loop for every incoming frame; encoding happens on a worker thread in order."""
-        self.executor.submit(self.push, jpeg, time.time())
+        with self._pending_lock:
+            if self.pending >= self.max_pending:
+                self.dropped += 1
+                return
+            self.pending += 1
+        self.executor.submit(self._push_counted, jpeg, time.time())
+
+    def _push_counted(self, jpeg: bytes, now: float) -> None:
+        try:
+            self.push(jpeg, now)
+        finally:
+            with self._pending_lock:
+                self.pending -= 1
 
     @property
     def active(self) -> bool:
@@ -119,13 +141,15 @@ class DeviceRecorder:
                 self.ring.popleft()
             if self.writer:
                 self.writer.write(jpeg, now)
-                if self.stop_at and now >= self.stop_at:
+                with self.state:
+                    due = self.stop_at is not None and now >= self.stop_at
+                if due:
                     self._finish()
 
     def start(self, trigger: str = "manual") -> int:
         """Start (or extend) a recording. The DB row is created now; the file is opened on the
         recorder thread so that it gets the pre-event ring buffer first, in order."""
-        with self.lock:
+        with self.state:
             if self.recording_id is not None:
                 if trigger == "event" and self.stop_at:  # extend an ongoing event clip
                     self.stop_at = max(self.stop_at, time.time() + settings.clip_post_seconds)
@@ -170,5 +194,6 @@ class DeviceRecorder:
                 db.commit()
         log.info("Recording %s finished (%d frames)", self.recording_id, frames)
         self.writer = None
-        self.recording_id = None
-        self.stop_at = None
+        with self.state:
+            self.recording_id = None
+            self.stop_at = None

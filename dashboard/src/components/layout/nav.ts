@@ -2,7 +2,7 @@ import { Activity, BarChart3, Bell, FingerprintPattern, HeartPulse, Rocket, Scro
 import type { Role } from "@/lib/api";
 
 export interface NavItem { to: string; label: string; icon: typeof Activity; minRole?: Role; keywords?: string }
-export const NAV: { section: string; items: NavItem[] }[] = [
+export const ALL_NAV: { section: string; items: NavItem[] }[] = [
   { section: "Monitor", items: [
     { to: "/", label: "Overview", icon: LayoutDashboard, keywords: "home kpi summary" },
     { to: "/live", label: "Live Wall", icon: Cctv, keywords: "cameras video grid" },
@@ -29,5 +29,9 @@ export const NAV: { section: string; items: NavItem[] }[] = [
     { to: "/setup", label: "Setup Guide", icon: Rocket, minRole: "admin", keywords: "onboarding first run wizard getting started" },
   ] },
 ];
+/** Pages switched off for now to keep the portal simple (2026-12-17 review). They still open by URL; delete a
+ *  path from this list to bring its menu entry back. */
+export const HIDDEN = new Set(["/users", "/audit", "/setup", "/health", "/reports"]);
+export const NAV = ALL_NAV.map((g) => ({ ...g, items: g.items.filter((i) => !HIDDEN.has(i.to)) })).filter((g) => g.items.length > 0);
 const LEVEL: Record<Role, number> = { viewer: 0, operator: 1, admin: 2 };
 export const allowed = (item: NavItem, role?: Role) => !item.minRole || (role ? LEVEL[role] >= LEVEL[item.minRole] : false);

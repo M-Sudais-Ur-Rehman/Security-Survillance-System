@@ -105,6 +105,60 @@ class HeuristicHAR:
         return _soft({label: 0.5, "walking": 0.3})
 
 
+MOVING_GAIT = ("walking", "upstairs", "downstairs")
+STAIRS_MIN_P = 0.7  # share of the gait probability the model must give a stairs class before we show it
+
+
+def fuse(p_model: np.ndarray, p_heur: np.ndarray, x: np.ndarray, calibrated: bool) -> np.ndarray:
+    """Combine the learned HAR model with the physics of the signal.
+
+    The model was trained on lab datasets (phones on the waist or in a pocket) and on a real wearer it mixed up
+    the three postures, swapped walking for stairs and rarely said running. The signal itself settles the coarse
+    question reliably: is the wearer still, stepping or running? The model then only chooses within that group:
+
+    * still  -> standing / sitting / lying. Posture from calibrated gravity (learnt while walking) is trusted more
+                than the model; before calibration the model leads.
+    * running (high energy, fast cadence) -> running.
+    * stepping -> walking unless the model is clearly sure of stairs (no barometer: stairs are guessed from the
+                  gait shape only, so they need a strong vote).
+    The fall probability always comes from the model (the dedicated fall detector decides alerts).
+    """
+    idx = {lbl: i for i, lbl in enumerate(LABELS)}
+    svm = x[6]
+    std = float(np.std(svm))
+    f, _ = dominant_freq(svm, TARGET_HZ)
+    out = np.full(len(LABELS), 0.01, np.float32)
+    fall = float(p_model[idx["fall"]])
+
+    def group(labels: tuple[str, ...], p: np.ndarray) -> np.ndarray:
+        g = np.array([p[idx[lbl]] for lbl in labels], np.float32)
+        return g / g.sum() if g.sum() > 1e-6 else np.full(len(labels), 1.0 / len(labels), np.float32)
+
+    if std < 0.06:  # still
+        static = ("standing", "sitting", "lying")
+        w = 0.65 if calibrated else 0.3
+        if float(p_model[idx["sitting"]] + p_model[idx["lying"]]) < 1e-4:
+            w = 1.0  # a model trained with all still postures merged into "standing" has no say in posture
+        mix = w * group(static, p_heur) + (1 - w) * group(static, p_model)
+        for lbl, v in zip(static, mix):
+            out[idx[lbl]] += v
+    elif float(p_heur[idx["running"]]) >= 0.8 or float(p_heur[idx["jumping"]]) >= 0.5:
+        out[idx["running"]] += float(p_heur[idx["running"]])
+        out[idx["jumping"]] += float(p_heur[idx["jumping"]])
+    elif 1.2 <= f <= 2.6 and std > 0.08:  # stepping
+        g = group(MOVING_GAIT, p_model)
+        stairs = int(np.argmax(g[1:])) + 1
+        if g[stairs] >= STAIRS_MIN_P:
+            out[idx[MOVING_GAIT[stairs]]] += float(g[stairs])
+            out[idx["walking"]] += 1 - float(g[stairs])
+        else:
+            out[idx["walking"]] += 0.9
+    else:  # transitions and fidgeting: the old blend
+        out = 0.85 * p_model + 0.15 * p_heur
+    out[idx["fall"]] = max(out[idx["fall"]], fall)
+    return out / out.sum()
+
+
 def _unit(v: np.ndarray) -> np.ndarray:
     n = np.linalg.norm(v)
     return v / n if n > 1e-9 else v

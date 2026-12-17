@@ -162,3 +162,107 @@ def test_raised_fast_fists_are_punching():
         rec([d], 1000 + i / 10)
         labels.append(d.action)
     assert "punching" in labels
+
+
+# ---- 2026-12-17 live review: posture confusion and neck-holding reported as punching ----
+
+def _seated(cx=200.0, top=100.0, torso=100.0, facing_camera=False):
+    """Upright torso, thighs raised (side view) or foreshortened (facing the camera), shins down."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[7] = (cx - 25, sh_y + 50, 0.9); k[8] = (cx + 25, sh_y + 50, 0.9)
+    k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    if facing_camera:
+        k[13] = (cx - 15, hip_y + 30, 0.9); k[14] = (cx + 15, hip_y + 30, 0.9)
+    else:
+        k[13] = (cx + 80, hip_y + 5, 0.9); k[14] = (cx + 85, hip_y + 5, 0.9)
+    k[15] = (k[13, 0], k[13, 1] + 85, 0.9); k[16] = (k[14, 0], k[14, 1] + 85, 0.9)
+    return k
+
+
+def _box(k):
+    return (k[:, 0].min() - 10, k[:, 1].min() - 10, k[:, 0].max() + 10, k[:, 1].max() + 10)
+
+
+@pytest.mark.parametrize("facing", [False, True])
+def test_seated_person_is_sitting_not_standing_or_lying(facing):
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(20):
+        k = _seated(facing_camera=facing)
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert labels[-1] == "sitting", labels
+    assert rec.posture_sure[1]
+
+
+def test_standing_still_is_standing():
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = _body(200, 100, 300)
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "standing"
+
+
+def test_seated_with_legs_stretched_out_is_not_lying():
+    # wide box from legs stretched forward, but the torso is upright
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = _seated()
+        k[13] = (290, 235, 0.9); k[14] = (295, 235, 0.9); k[15] = (380, 240, 0.9); k[16] = (385, 240, 0.9)
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action != "lying"
+
+
+def test_lying_on_the_floor_is_lying():
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = np.zeros((17, 3)); k[:, 2] = 0.9
+        xs = {0: 100, 5: 140, 6: 140, 7: 180, 8: 180, 9: 220, 10: 220, 11: 240, 12: 240, 13: 320, 14: 320, 15: 400, 16: 400}
+        for j, x in xs.items():
+            k[j, 0], k[j, 1] = x, 300 + (5 if j % 2 else -5)
+        d = Detection(1, (90, 280, 410, 320), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "lying"
+
+
+def test_hand_quickly_to_the_neck_is_not_punching():
+    # fast wrist movement above the hips, but the hand ends at the neck (holding the neck in pain)
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(30):
+        k = _body(200, 100, 200)
+        neck = (200.0, 100 + 0.2 * 200)
+        if i % 2:
+            k[9, :2] = (neck[0] - 8, neck[1] + 5)
+        else:
+            k[9, :2] = (neck[0] - 30, neck[1] + 45)
+        k[10, :2] = k[9, :2]
+        d = Detection(1, (150, 100, 250, 300), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "punching" not in labels
+
+
+def test_clear_geometry_overrides_learned_posture_and_neck_punch():
+    from app.ml.learning.live import LearnedActionRecognizer
+    r = LearnedActionRecognizer()
+    rec = r.rules
+    for i in range(10):
+        k = _seated()
+        rec([Detection(1, _box(k), 0.9, k)], 1000 + i / 10)
+    assert r._geometry_wins(1, "sitting", "standing")
+    assert r._geometry_wins(1, "sitting", "other")
+    assert r._geometry_wins(1, "walking", "lying")
+    # hand at the neck: the model's "punching" is not believed
+    for i in range(4):
+        k = _body(200, 100, 200)
+        k[9, :2] = k[10, :2] = (195, 145)
+        rec([Detection(2, (150, 100, 250, 300), 0.9, k)], 1001 + i / 10)
+    assert r._geometry_wins(2, "standing", "punching")

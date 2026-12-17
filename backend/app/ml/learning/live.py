@@ -22,7 +22,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 from ...config import settings
-from ..actions import ActionRecognizer
+from ..actions import POSTURES, ActionRecognizer
 from ..interaction import InteractionDetector
 from ..types import DetectedEvent, Detection
 from .registry import get_registry
@@ -164,8 +164,13 @@ class LearnedActionRecognizer:
                     s = p if prev is None or prev.shape != p.shape else SMOOTH * prev + (1 - SMOOTH) * p
                     self.smooth[d.track_id] = s
                     i = int(s.argmax())
+                    rule = d.action
                     d.action, d.action_conf = clf.classes[i], float(s[i])
-                    self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
+                    if self._geometry_wins(d.track_id, rule, d.action):
+                        d.action = rule
+                        d.action_conf = float(s[clf.classes.index(rule)]) if rule in clf.classes else None
+                    else:
+                        self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
         for d in dets:
             shown, d.action_stable = self.stable.update(d.track_id, d.action)
             if shown != d.action:  # held back by hysteresis: show the previous label (and its probability)
@@ -173,6 +178,27 @@ class LearnedActionRecognizer:
                 s = self.smooth.get(d.track_id)
                 if s is not None and clf is not None and shown in clf.classes:
                     d.action_conf = float(s[clf.classes.index(shown)])
+
+    def _geometry_wins(self, tid: int, rule: str | None, learned: str) -> bool:
+        """Where the pose geometry is unambiguous it overrides the learned model, which was trained mostly on
+        eye-level lab footage (NTU) and mixes up postures from CCTV angles.
+
+        * standing / sitting / lying: the rules measure torso tilt, thigh angle and knee bend directly. When both
+          legs and the torso are clearly visible, the geometric posture is kept.
+        * punching needs the fist to travel away from the body: a hand brought fast to the neck or face (holding
+          the neck in pain, a phone call) was reported as a punch.
+        * a lying label on someone who is walking across the frame is a model error."""
+        if rule is None or rule == learned:
+            return False
+        if learned == "other":  # the model only knows "something harmless"; the rules say which posture
+            return True
+        if learned in POSTURES and rule in POSTURES:
+            return self.rules.posture_sure.get(tid, False)
+        if learned == "punching":
+            return not self.rules.arm_extended(tid)
+        if learned == "lying" and rule in ("walking", "running"):
+            return True
+        return False
 
     @property
     def model_version(self) -> int:
