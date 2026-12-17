@@ -50,11 +50,33 @@ log = logging.getLogger(__name__)
 MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
+CONTINUITY_S = 3.0     # a track starting this soon after another ended nearby on the same camera is that person
+PROVISIONAL_AFTER = 5  # analysed frames without face/body evidence before an unnamed person gets a number anyway
 TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
 SIMULTANEOUS_S = 2.0   # two cameras "at the same moment"
 CONFLICT_COOLDOWN = 600.0
 MAX_SIGHTINGS = 100
 MAX_IDENTITIES = 20000
+
+
+def _overlap(inner, outer) -> float:
+    """Share of box `inner` that lies inside box `outer`."""
+    x1, y1 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    x2, y2 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    area = max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area
+
+
+def _whole_body(d: Detection) -> bool:
+    """The body re-ID network compares 256x128 full-body pictures (clothes top to bottom). A head-and-shoulders
+    crop gives it nothing to compare and produced short-lived extra numbers; such people wait for their face."""
+    x1, y1, x2, y2 = d.bbox
+    if (y2 - y1) < 1.6 * max(x2 - x1, 1.0):
+        return False
+    if d.keypoints is None:
+        return True
+    from .actions import full_body
+    return full_body(d.keypoints)
 
 
 def _norm(v: np.ndarray) -> np.ndarray:
@@ -145,30 +167,53 @@ class _Track:
     bodies: list[np.ndarray] = field(default_factory=list)
     gid: int | None = None
     last_seen: float = 0.0
+    n: int = 0                 # frames this track was observed
+    last_box: tuple[float, float, float] | None = None  # (cx, cy, height) at last sighting, for continuity
+    provisional: bool = False  # numbered before there was evidence to look for an earlier identity
 
 
 class BodyEncoder:
-    """Optional person re-ID network (ONNX, NCHW 256x128, ImageNet normalisation)."""
+    """Optional person re-ID network: links people whose face is not visible (back to the camera, far away).
+
+    Two formats, the first found wins:
+      * MODELS_DIR/reid.onnx: OSNet-style ONNX, NCHW 256x128 RGB, ImageNet normalisation (onnxruntime)
+      * MODELS_DIR/reid/person-reidentification-retail-0288.xml (+ .bin): Intel Open Model Zoo, Apache-2.0,
+        NCHW 256x128 BGR 0..255 without normalisation (OpenVINO, CPU). scripts/download_models.py --reid fetches it.
+    """
+    OMZ_NAME = "person-reidentification-retail-0288"
 
     def __init__(self) -> None:
         self.session = None
-        path = settings.models_dir / "reid.onnx"
-        if not path.exists():
-            return
+        self.kind = None
+        onnx_path = settings.models_dir / "reid.onnx"
+        ov_path = settings.models_dir / "reid" / f"{self.OMZ_NAME}.xml"
         try:
-            import onnxruntime as ort
+            if onnx_path.exists():
+                import onnxruntime as ort
 
-            from .face import onnx_providers
-            self.session = ort.InferenceSession(str(path), providers=onnx_providers())
-            self.input = self.session.get_inputs()[0].name
-            log.info("Body re-ID model loaded: %s", path)
+                from .face import onnx_providers
+                self.session = ort.InferenceSession(str(onnx_path), providers=onnx_providers())
+                self.input = self.session.get_inputs()[0].name
+                self.kind = "onnx"
+                log.info("Body re-ID model loaded: %s", onnx_path)
+            elif ov_path.exists():
+                import openvino as ov
+                self.session = ov.Core().compile_model(str(ov_path), "CPU")
+                self.kind = "openvino"
+                log.info("Body re-ID model loaded (OpenVINO, CPU): %s", ov_path)
         except Exception:
-            log.exception("could not load %s", path)
+            log.exception("could not load the body re-ID model")
             self.session = None
 
     def __call__(self, crops: list[np.ndarray]) -> list[np.ndarray]:
         if self.session is None or not crops:
             return []
+        if self.kind == "openvino":
+            out = []
+            for c in crops:  # this model takes batch 1
+                x = cv2.resize(c, (128, 256)).transpose(2, 0, 1)[None].astype(np.float32)
+                out.append(_norm(np.asarray(self.session([x])[0]).reshape(-1)))
+            return out
         mean, std = np.array([0.485, 0.456, 0.406]), np.array([0.229, 0.224, 0.225])
         batch = np.stack([((cv2.resize(c, (128, 256))[:, :, ::-1] / 255.0 - mean) / std).transpose(2, 0, 1)
                           for c in crops]).astype(np.float32)
@@ -257,16 +302,20 @@ class GlobalReID:
         now = now or time.time()
         events: list[DetectedEvent] = []
         body_crops: list[tuple[Detection, np.ndarray]] = []
+        dets = self._fold_faces_into_bodies(dets)
         with self.lock:
             for d in dets:
                 key = (device_id, d.track_id)
                 t = self.tracks.setdefault(key, _Track())
                 t.last_seen = now
+                t.n += 1
+                x1, y1, x2, y2 = d.bbox
+                t.last_box = ((x1 + x2) / 2, (y1 + y2) / 2, max(y2 - y1, 1.0))
                 emb = getattr(d, "face_embedding", None)
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
                 if (self.body.session is not None and img is not None and d.source == "body" and d.conf >= 0.5
-                        and d.height >= 96 and (t.gid is None or len(t.bodies) < MAX_TRACK_OBS)):
+                        and d.height >= 96 and _whole_body(d) and (t.gid is None or len(t.bodies) < MAX_TRACK_OBS)):
                     x1, y1, x2, y2 = map(int, d.bbox)
                     crop = img[max(0, y1):y2, max(0, x1):x2]
                     if crop.size:
@@ -284,6 +333,8 @@ class GlobalReID:
                     t.gid = self.resolve(t.gid)
                     if t.gid not in self.ids:
                         t.gid = None
+                if t.gid is not None and t.provisional and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
+                    self._relink(key, t, device_id, now)
                 if t.gid is None:
                     ev = self._assign(key, t, d, device_id, now)
                     if ev:
@@ -309,33 +360,152 @@ class GlobalReID:
                 log.exception("could not write %s", path)
         return events
 
-    def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
-        # ids bound to another live track on the same camera cannot be this person
-        busy = {g.gid for g in self.ids.values() for (dev, tr) in g.active
+    @staticmethod
+    def _fold_faces_into_bodies(dets: list[Detection]) -> list[Detection]:
+        """A face-only detection that overlaps a body box is that person's own face, not a second person.
+
+        Close to a phone, the face detector and YOLO sometimes both report the same person (face-only track +
+        head-and-shoulders body track). Counted as two people "seen together", they got two numbers that could
+        never be merged (live test 2026-12-17: G1 and G11 for one person). The face's embedding goes to the
+        body track instead, and the face-only detection is left out of numbering."""
+        bodies = [d for d in dets if d.source != "face"]
+        out = []
+        for d in dets:
+            if d.source == "face" and bodies:
+                fb = d.face_bbox or d.bbox
+                owner = max(bodies, key=lambda b: _overlap(fb, b.bbox))
+                if _overlap(fb, owner.bbox) >= 0.3:
+                    if getattr(owner, "face_embedding", None) is None and d.face_embedding is not None:
+                        owner.face_embedding = d.face_embedding
+                    if owner.person_id is None and d.person_id is not None:
+                        owner.person_id, owner.person_name = d.person_id, d.person_name
+                    continue
+            out.append(d)
+        return out
+
+    def _busy(self, key, device_id: int, now: float) -> set[int]:
+        """Ids bound to another live track on the same camera: they cannot be this person."""
+        return {g.gid for g in self.ids.values() for (dev, tr) in g.active
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
+
+    def _continuity(self, key, t: _Track, busy: set[int], now: float) -> int | None:
+        """The tracker often splits one person into several tracks (turning round, motion blur, a moment
+        hidden behind something): 14 tracks for one person in 4 minutes on the 2026-12-17 test. A new track
+        that starts within CONTINUITY_S of another track on the same camera ending, close to where it ended,
+        is that person: keep the number."""
+        if t.last_box is None:
+            return None
+        cx, cy, h = t.last_box
+        best, best_d = None, None
+        for (dev, tr), o in self.tracks.items():
+            if dev != key[0] or tr == key[1] or o.gid is None or o.last_box is None:
+                continue
+            gap = now - o.last_seen
+            if not (0.15 < gap <= CONTINUITY_S):
+                continue
+            gid = self.resolve(o.gid)
+            if gid not in self.ids or self._held_now(gid, key, now):
+                continue
+            ox, oy, oh = o.last_box
+            dist = math.hypot(cx - ox, cy - oy) / max(oh, h)
+            if dist <= 0.75 + 0.5 * gap and (best_d is None or dist < best_d):
+                best, best_d = gid, dist
+        return best
+
+    def _held_now(self, gid: int, key, now: float) -> bool:
+        """Another track that is in view right now carries this number."""
+        return any(self.tracks.get(k, _Track()).last_seen >= now - 0.15 for k in self.ids[gid].active if k != key)
+
+    def _match(self, t: _Track, busy: set[int], now: float, device_id: int | None = None) -> tuple[int | None, float, str | None, dict]:
+        """Best earlier identity for this track from all its evidence: (gid, score, via, scores for the log).
+
+        Face first. If the face does not match anyone (a far-away or side-on face gives a weak embedding), the
+        body still can, unless that identity's face clearly belongs to someone else. Previously a face that
+        matched nobody made a new number at once, so a person coming back at a distance always got a new one."""
+        info: dict = {}
+        face_sig = _norm(np.mean(t.faces, axis=0)) if len(t.faces) >= MIN_FACE_OBS else None
+        if face_sig is not None:
+            best, s1, s2 = self._best(face_sig, "face_sig", busy)
+            info.update(face=round(s1, 3), face2=round(s2, 3), face_gid=best)
+            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
+                return best, s1, "face", info
+        if len(t.bodies) >= MIN_BODY_OBS:
+            body_sig = _norm(np.mean(t.bodies, axis=0))
+            best, s1, s2 = self._best(body_sig, "body_sig", busy, since=now - settings.reid_window_minutes * 60)
+            info.update(body=round(s1, 3), body2=round(s2, 3), body_gid=best)
+            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
+                g = self.ids[best]
+                contradicts = (face_sig is not None and g.face_sig is not None and g.face_sig.shape == face_sig.shape
+                               and float(g.face_sig @ face_sig) < settings.reid_face_reject)
+                if not contradicts:
+                    return best, s1, "body", info
+                info["body_rejected_by_face"] = True
+            # someone who left this camera in the last minute and comes back: a weaker body match is enough.
+            # On real phone video the same person scored 0.48 median between tracks (0.70 almost never links).
+            if device_id is not None:
+                recent = {g.gid for g in self.ids.values() if g.status == "active" and device_id in g.devices
+                          and now - g.last_seen <= settings.reid_recent_seconds}
+                rb, r1, r2 = self._best(body_sig, "body_sig", busy | (set(self.ids) - recent))
+                info.update(recent_body=round(r1, 3), recent_body2=round(r2, 3))
+                if rb is not None and r1 >= settings.reid_body_recent_threshold and r1 - r2 >= 0.08:
+                    g = self.ids[rb]
+                    if not (face_sig is not None and g.face_sig is not None and g.face_sig.shape == face_sig.shape
+                            and float(g.face_sig @ face_sig) < settings.reid_face_reject):
+                        return rb, r1, "body_recent", info
+        return None, 0.0, None, info
+
+    def _relink(self, key, t: _Track, device_id: int, now: float) -> None:
+        """A provisional number got its first real evidence (face or body): if it matches someone seen before,
+        this is that person coming back, so the fresh number is folded into the earlier one."""
+        own = self.ids.get(t.gid) if t.gid else None
+        if own is None:
+            t.provisional = False
+            return
+        busy = self._busy(key, device_id, now) | {own.gid}
+        match, score, via, info = self._match(t, busy, now, key[0])
+        # keep trying while evidence grows (a body match may come after a weak face), for a few seconds
+        if match is None:
+            if t.n > PROVISIONAL_AFTER * 6:
+                t.provisional = False
+                log.info("reid %s/%s: kept %s (no earlier match) %s", key[0], key[1], own.label, info)
+            return
+        t.provisional = False
+        if match in own.distinct or own.person_id is not None:
+            return
+        keep = self.ids[match]
+        log.info("reid %s/%s: %s is %s again (via %s %.2f) %s", key[0], key[1], own.label, keep.label, via, score, info)
+        self._merge(keep, own, now)
+        t.gid = keep.gid
+
+    def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
+        busy = self._busy(key, device_id, now)
         gid, score, via = None, 0.0, None
         if d.person_id is not None:  # enrolled identity: strongest cue
             cands = [g for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy and g.status == "active"]
             if cands:
                 gid, via = max(cands, key=lambda g: g.last_seen).gid, "identity"
-        if gid is None and len(t.faces) >= MIN_FACE_OBS:
-            sig = _norm(np.mean(t.faces, axis=0))
-            best, s1, s2 = self._best(sig, "face_sig", busy)
-            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
-                gid, score, via = best, s1, "face"
-            elif d.person_id is None:
+        info: dict = {}
+        if gid is None:
+            cont = self._continuity(key, t, busy, now)
+            if cont is not None:
+                gid, via = cont, "continuity"
+        if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
+            gid, score, via, info = self._match(t, busy, now, device_id)
+            if gid is None and d.person_id is None:
                 gid, via = self._new(now).gid, "new"
-        if gid is None and len(t.bodies) >= MIN_BODY_OBS and not t.faces:
-            sig = _norm(np.mean(t.bodies, axis=0))
-            best, s1, s2 = self._best(sig, "body_sig", busy, since=now - settings.reid_window_minutes * 60)
-            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
-                gid, score, via = best, s1, "body"
-            else:
-                gid, via = self._new(now).gid, "new"
+                # still allow a later, stronger match (more face or body samples) to fold it into an earlier id
+                t.provisional = True
         if gid is None and d.person_id is not None:
             gid, via = self._new(now).gid, "new"
+        if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS:
+            # no face or body evidence yet (back to the camera, no body re-ID model, small in the frame): give the
+            # person a number now so every unnamed person on screen is numbered; _relink folds it into an earlier
+            # identity if evidence turns up later.
+            gid, via = self._new(now).gid, "new"
+            t.provisional = True
         if gid is None:
             return None
+        log.info("reid %s/%s: -> %s via %s %s", key[0], key[1], self.ids[gid].label, via, info)
         t.gid = gid
         g = self.ids[gid]
         g.dirty = True

@@ -25,6 +25,7 @@ import numpy as np
 WINDOW_SECONDS = 2.0
 T_STEPS = 32
 MIN_VIS = 0.3
+VIS_ON = 0.95  # value of the visibility channel for every joint seen (NTU 'tracked')
 V = 17
 FLIP_INDEX = [0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 16, 15]
 L_SH, R_SH, L_WR, R_WR, L_HIP, R_HIP, L_ANK, R_ANK = 5, 6, 9, 10, 11, 12, 15, 16
@@ -77,21 +78,34 @@ def _order_persons(kp: np.ndarray, bbox: np.ndarray) -> tuple[np.ndarray, np.nda
 
 
 def resample(w: dict, steps: int = T_STEPS) -> tuple[np.ndarray, np.ndarray]:
-    """Nearest-frame resampling onto a fixed WINDOW_SECONDS time grid ending at the last frame.
+    """Resample onto a fixed WINDOW_SECONDS time grid ending at the last frame.
 
-    Frame-rate independent: 2 fps and 30 fps windows map to the same time axis, so speeds keep
-    their meaning. Time before the first frame repeats the first frame.
+    Frame-rate independent: 2 fps and 30 fps windows map to the same time axis, so speeds keep their meaning.
+    Positions are linearly interpolated between the two nearest frames (where the keypoint is visible in both).
+    Nearest-frame resampling turned a 5 fps live stream into a staircase (each pose repeated ~6 times, then a
+    jump) that looks nothing like the smooth 30 fps training windows, and the action model misread it.
+    Time before the first frame repeats the first frame.
     """
     t = w["t"]
     kp, bbox = _order_persons(w["kp"], w["bbox"])
+    kp, bbox = kp.astype(np.float32), bbox.astype(np.float32)
     if len(t) == 1:
         idx = np.zeros(steps, dtype=int)
-    else:
-        targets = t[-1] - WINDOW_SECONDS + np.linspace(0.0, WINDOW_SECONDS, steps)
-        hi = np.clip(np.searchsorted(t, targets), 1, len(t) - 1)
-        lo = hi - 1
-        idx = np.where(np.abs(t[lo] - targets) <= np.abs(t[hi] - targets), lo, hi)
-    return kp[idx].astype(np.float32), bbox[idx].astype(np.float32)
+        return kp[idx], bbox[idx]
+    targets = t[-1] - WINDOW_SECONDS + np.linspace(0.0, WINDOW_SECONDS, steps)
+    hi = np.clip(np.searchsorted(t, targets), 1, len(t) - 1)
+    lo = hi - 1
+    span = np.maximum(t[hi] - t[lo], 1e-6)
+    a = np.clip((targets - t[lo]) / span, 0.0, 1.0).astype(np.float32)  # 0 = lo frame, 1 = hi frame
+    near = np.where(a <= 0.5, lo, hi)
+    out_kp = kp[near].copy()
+    both = (kp[lo][..., 2] > 0) & (kp[hi][..., 2] > 0)  # (steps, P, V)
+    a_kp = a[:, None, None, None]
+    lerp = kp[lo] * (1 - a_kp) + kp[hi] * a_kp
+    out_kp[..., :2] = np.where(both[..., None], lerp[..., :2], out_kp[..., :2])
+    a_bb = a[:, None, None]
+    out_bb = bbox[lo] * (1 - a_bb) + bbox[hi] * a_bb
+    return out_kp.astype(np.float32), out_bb.astype(np.float32)
 
 
 def _nanmid(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -132,7 +146,11 @@ def stgcn_input(w: dict, steps: int = T_STEPS) -> np.ndarray:
     both = np.zeros_like(ok)
     both[1:] = ok[1:] & ok[:-1]
     vel[~both] = 0.0
-    x = np.concatenate([xy0, (vis * ok)[..., None], vel / 5.0], axis=-1)  # (T,P,V,5)
+    # Visibility is a presence flag, not the detector's confidence. NTU's Kinect skeletons (most of the training
+    # data) carry 0.95 for tracked and 0.5 for inferred joints, and inferred joints are common when people lie
+    # or fall. YOLO reports 0.5-0.8 for ordinary visible limbs, so live upright people looked "inferred" and the
+    # model said lying/falling on 87% of frames (2026-12-17 live test). Same value for every visible joint.
+    x = np.concatenate([xy0, (ok * VIS_ON)[..., None].astype(np.float32), vel / 5.0], axis=-1)  # (T,P,V,5)
     return np.ascontiguousarray(x.transpose(3, 0, 2, 1), dtype=np.float32)  # (5,T,V,P)
 
 

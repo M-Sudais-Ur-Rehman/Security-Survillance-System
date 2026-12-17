@@ -10,7 +10,8 @@ from collections import defaultdict, deque
 
 import numpy as np
 
-from .types import (L_ANKLE, L_HIP, L_SHOULDER, L_WRIST, NOSE, R_ANKLE, R_HIP, R_SHOULDER, R_WRIST, Detection)
+from .types import (L_ANKLE, L_HIP, L_KNEE, L_SHOULDER, L_WRIST, NOSE, R_ANKLE, R_HIP, R_KNEE, R_SHOULDER, R_WRIST,
+                    Detection)
 
 HISTORY_SECONDS = 3.0
 
@@ -24,25 +25,109 @@ def _mid(a, b):
 
 
 PUNCH_WRIST_SPEED = 3.0  # body-heights/s
+PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso lengths from the neck
+POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
+RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
+FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
+
+
+def _angle(a, b) -> float:
+    """Angle in degrees between vectors a and b."""
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+    if na < 1e-6 or nb < 1e-6:
+        return 180.0
+    return math.degrees(math.acos(float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))))
+
+
+def _from_vertical(v) -> float:
+    """0 = vertical in the image, 90 = horizontal."""
+    return abs(math.degrees(math.atan2(abs(float(v[0])), abs(float(v[1])) + 1e-6)))
+
+
+def full_body(kp) -> bool:
+    """Hips and at least one knee visible: enough of the body to judge posture (lying, sitting, falling).
+    Close-up phone video often shows only head and shoulders; from that, every model and rule guesses
+    "lying" or "falling" (2026-12-17 live test: 43 of 81 events were such guesses)."""
+    if kp is None:
+        return False
+    hips = _pt(kp, L_HIP) is not None or _pt(kp, R_HIP) is not None
+    knees = _pt(kp, L_KNEE) is not None or _pt(kp, R_KNEE) is not None
+    return hips and knees
+
+
+def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
+    """Per visible leg: (thigh angle from vertical, thigh length in px, knee angle or None).
+    Knee angle 180 = straight leg, 90 = bent at a right angle (sitting on a chair)."""
+    out = []
+    for hi, ki, ai in ((L_HIP, L_KNEE, L_ANKLE), (R_HIP, R_KNEE, R_ANKLE)):
+        hip, knee, ank = _pt(kp, hi), _pt(kp, ki), _pt(kp, ai)
+        if hip is None or knee is None:
+            continue
+        thigh = knee - hip
+        knee_ang = _angle(hip - knee, ank - knee) if ank is not None else None
+        out.append((_from_vertical(thigh), float(np.linalg.norm(thigh)), knee_ang))
+    return out
 
 
 class ActionRecognizer:
     def __init__(self) -> None:
-        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom)]
+        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom, neck, torso_len, ankle_sep, hip_xy)]
         self.history: dict[int, deque] = defaultdict(lambda: deque(maxlen=64))
+        self.last: dict[int, str] = {}  # track_id -> last action decided from a sharp frame
+        self.frame_size: tuple[int, int] | None = None  # (w, h), set by the pipeline each frame
+        self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
 
     def speed(self, tid: int, window: float = 1.0) -> float:
-        """Centre speed in body-heights per second (scale-invariant)."""
+        """Body speed in body-heights per second (scale-invariant): the larger of the two parts below."""
+        across, depth = self.speed_parts(tid, window)
+        return max(across, depth * 0.8)
+
+    def speed_parts(self, tid: int, window: float = 1.0) -> tuple[float, float]:
+        """(across the picture, towards/away from the camera), both in body-heights per second.
+
+        Across follows the hips when both samples show them: arms waving or legs crossing move the box centre
+        but not the hips (2026-12-17: a person sitting on the floor and gesturing was called "walking").
+        Towards/away follows the torso length when both samples show it, else the box height: someone walking
+        towards the camera barely moves across the picture, but grows."""
         h = self.history[tid]
         if len(h) < 2:
-            return 0.0
+            return 0.0, 0.0
         now = h[-1][0]
         old = next((s for s in h if now - s[0] <= window), h[0])
-        dt = now - old[0]
+        cur = h[-1]
+        dt = cur[0] - old[0]
         if dt <= 0:
-            return 0.0
-        dist = math.hypot(h[-1][1] - old[1], h[-1][2] - old[2])
-        return dist / max(h[-1][3], 1.0) / dt
+            return 0.0, 0.0
+        if cur[10] is not None and old[10] is not None:
+            dist = math.hypot(cur[10][0] - old[10][0], cur[10][1] - old[10][1])
+        else:
+            dist = math.hypot(cur[1] - old[1], cur[2] - old[2])
+        across = dist / max(cur[3], 1.0) / dt
+        if cur[8] and old[8]:
+            depth = abs(math.log(max(cur[8], 1.0) / max(old[8], 1.0))) / dt
+        else:
+            depth = abs(math.log(max(cur[3], 1.0) / max(old[3], 1.0))) / dt
+        return across, depth
+
+    def stepping(self, tid: int, window: float = 1.5) -> bool:
+        """Legs alternating (left and right ankle swap places), the sign of walking even when the person
+        stays in the same spot of the picture (walking towards the camera, on the spot, a treadmill)."""
+        h = self.history[tid]
+        if not h:
+            return False
+        now = h[-1][0]
+        seps = [s[9] for s in h if now - s[0] <= window and s[9] is not None]
+        if len(seps) < 4:
+            return False
+        for axis in (0, 1):
+            v = [x[axis] for x in seps]
+            if max(v) - min(v) < 0.08:
+                continue
+            centre = (max(v) + min(v)) / 2
+            signs = [x > centre for x in v]
+            if sum(1 for a, b in zip(signs, signs[1:]) if a != b) >= 2:
+                return True
+        return False
 
     def wrist_speed(self, tid: int, back: int = 0) -> float:
         """Fastest wrist speed relative to the body centre (body-heights/s) between samples -2-back and -1-back.
@@ -71,7 +156,25 @@ class ActionRecognizer:
         hip_y, wrists = cur[4], cur[5]
         if hip_y is None or wrists is None:
             return True
-        return bool(np.min(wrists[:, 1]) < hip_y - 0.05 * cur[3])
+        if not np.min(wrists[:, 1]) < hip_y - 0.05 * cur[3]:
+            return False
+        return self.arm_extended(tid)
+
+    def arm_extended(self, tid: int) -> bool:
+        """A punch throws the fist away from the body. A hand brought quickly to the neck, face or chest
+        (holding the neck in pain, scratching, answering a phone) is just as fast but ends close to the neck.
+        True when a wrist was at least PUNCH_REACH torso lengths from the neck in one of the last two samples,
+        or when the neck/torso are not visible (no evidence either way)."""
+        h = self.history[tid]
+        seen = False
+        for s in list(h)[-2:]:
+            wrists, neck, torso = s[5], s[7], s[8]
+            if wrists is None or neck is None or not torso:
+                continue
+            seen = True
+            if float(np.max(np.linalg.norm(wrists - neck, axis=1))) >= PUNCH_REACH * torso:
+                return True
+        return not seen
 
     def __call__(self, dets: list[Detection], now: float | None = None) -> None:
         now = now or time.time()
@@ -82,13 +185,27 @@ class ActionRecognizer:
             lw, rw = _pt(kp, L_WRIST), _pt(kp, R_WRIST)
             if lw is not None and rw is not None:
                 wrists = np.stack([lw, rw])
+            ls, rs = _pt(kp, L_SHOULDER), _pt(kp, R_SHOULDER)
+            neck = (ls + rs) / 2 if ls is not None and rs is not None else None
+            torso = float(np.linalg.norm(neck - hip)) if neck is not None and hip is not None else None
+            la, ra = _pt(kp, L_ANKLE), _pt(kp, R_ANKLE)
+            sep = None if la is None or ra is None else ((la - ra) / max(d.height, 1.0)).tolist()
             cx, cy = d.center
+            if d.blurred:
+                # motion-blurred crop: its keypoints are guesses. Keep the last sharp decision and leave the
+                # history alone, so a blurred frame can never start a fall or a run by itself.
+                d.action = self.last.get(d.track_id, "unknown")
+                continue
             self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists,
-                                             float(d.bbox[3])))
+                                             float(d.bbox[3]), neck, torso, sep,
+                                             None if hip is None else (float(hip[0]), float(hip[1]))))
             d.action = self.classify(d)
+            self.last[d.track_id] = d.action
         # forget old tracks
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
             del self.history[tid]
+            self.posture_sure.pop(tid, None)
+            self.last.pop(tid, None)
 
     def classify(self, d: Detection) -> str:
         kp = d.keypoints
@@ -107,6 +224,14 @@ class ActionRecognizer:
             torso_angle = abs(math.degrees(math.atan2(abs(v[0]), abs(v[1]) + 1e-6)))
 
         hist = self.history[d.track_id]
+        self.posture_sure[d.track_id] = False
+        if not full_body(kp):
+            # upper body only: no posture can be judged. Arm actions still can.
+            if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
+                return "hands_up"
+            if self.punching(d.track_id):
+                return "punching"
+            return "unknown"
         # Falling: hip dropped by > 0.4 body heights within ~1s and body now wide/horizontal
         # The drop is measured relative to the bottom of the box (the feet): someone walking towards a high
         # CCTV camera moves down the image as a whole, which is not a fall; in a fall the hips sink to the
@@ -121,23 +246,93 @@ class ActionRecognizer:
                 tallest = max(bh for _, bh in recent)
                 if (max(a for a, _ in recent) - recent[-1][0]) / max(tallest, 1) > 0.25:
                     return "falling"
-        # wide box = lying only if the body is really in view (hips + a knee/ankle): people cut off by the
-        # frame edge or a desk also give wide boxes
+        # Lying: the torso is clearly tilted. A wide box alone is weak evidence (a seated person with legs
+        # stretched out, or someone cut off by a desk, also gives a wide box), so it counts only when the torso
+        # is not visible or is itself leaning.
         legs = any(_pt(kp, j) is not None for j in (13, 14, 15, 16))
-        if (w > h * 1.2 and hip is not None and legs) or (torso_angle is not None and torso_angle > 65):
+        body_axis = _from_vertical(ank - sh) if sh is not None and ank is not None else None
+        self.posture_sure[d.track_id] = False
+        if torso_angle is not None and torso_angle > 60 and (body_axis is None or body_axis > 50):
+            self.posture_sure[d.track_id] = True
+            return "lying"
+        if w > h * 1.2 and hip is not None and legs and (torso_angle is None or torso_angle > 45):
             return "lying"
         if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
             return "hands_up"
         if self.punching(d.track_id):
             return "punching"
-        if hip is not None and ank is not None and sh is not None:
-            torso = np.linalg.norm(sh - hip)
-            leg = abs(ank[1] - hip[1])
-            if torso > 0 and leg / torso < 0.75:
-                return "sitting"
-        spd = self.speed(d.track_id)
-        if spd > 1.2:
+        across, depth = self.speed_parts(d.track_id)
+        spd = max(across, depth * 0.8)
+        # a box cut off by the bottom edge of the picture says nothing about where the floor is
+        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.98
+        if not cut and self._kneeling(kp, d.bbox, torso_angle):
+            self.posture_sure[d.track_id] = True
+            return "kneeling"
+        floor = not cut and self._on_floor(hip, d.bbox, torso_angle)
+        sitting, sure = self._sitting(kp, sh, hip, ank, torso_angle)
+        if floor or (sitting and spd <= 0.5):  # people do not travel across the room while seated
+            self.posture_sure[d.track_id] = sure or floor
+            return "sitting"
+        stepping = self.stepping(d.track_id)
+        # running needs the hips to cross the picture fast, or the body to grow/shrink fast while the legs
+        # alternate. A close or handheld shot changes size quickly without anyone running.
+        if across > RUN_SPEED or (depth * 0.8 > RUN_SPEED and stepping):
             return "running"
-        if spd > 0.25:
+        if spd > 0.25 or stepping:
             return "walking"
+        self.posture_sure[d.track_id] = sure
         return "standing"
+
+    @staticmethod
+    def _on_floor(hip, bbox, torso_angle) -> bool:
+        """Sitting on the floor: upright torso with the hips almost at the bottom of the box. A standing person's
+        hips are about half-way up, and someone sitting on a chair still has their lower legs below the hips."""
+        if hip is None or torso_angle is None or torso_angle > 40:
+            return False
+        h = bbox[3] - bbox[1]
+        return h > 0 and (bbox[3] - hip[1]) / h < FLOOR_HIP
+
+    @staticmethod
+    def _kneeling(kp, bbox, torso_angle) -> bool:
+        """Upright torso and thighs with the knees on the floor: the knees are at the bottom of the box and the
+        shins (if seen at all) lie flat behind them, so the ankles are about as high as the knees."""
+        if torso_angle is None or torso_angle > 35:
+            return False
+        h = bbox[3] - bbox[1]
+        if h <= 0:
+            return False
+        knees = [k for k in (_pt(kp, L_KNEE), _pt(kp, R_KNEE)) if k is not None]
+        legs = leg_geometry(kp)
+        if not knees or not legs or max(g[0] for g in legs) > 35:
+            return False
+        if any((bbox[3] - k[1]) / h > 0.12 for k in knees):
+            return False
+        thigh = max(g[1] for g in legs)
+        for ai, k in ((L_ANKLE, _pt(kp, L_KNEE)), (R_ANKLE, _pt(kp, R_KNEE))):
+            a = _pt(kp, ai)
+            if a is not None and k is not None and a[1] - k[1] > 0.5 * thigh:
+                return False  # this ankle hangs well below its knee: the leg is standing on it
+        return True
+
+    @staticmethod
+    def _sitting(kp, sh, hip, ank, torso_angle) -> tuple[bool, bool]:
+        """(is sitting, the evidence is clear). Uses the bend of both legs, not one: a walking stride bends one
+        knee a lot for a moment, but a seated person has both thighs raised or both knees bent.
+        Seen from the front, a seated person's thighs point at the camera and look very short."""
+        if torso_angle is not None and torso_angle > 50:
+            return False, False
+        torso = float(np.linalg.norm(sh - hip)) if sh is not None and hip is not None else 0.0
+        legs = leg_geometry(kp)
+        if legs and torso > 0:
+            thigh_ang = sum(g[0] for g in legs) / len(legs)
+            knees = [g[2] for g in legs if g[2] is not None]
+            knee = sum(knees) / len(knees) if knees else None
+            short = all(g[1] / torso < 0.45 for g in legs)
+            if thigh_ang > 50 or (knee is not None and knee < 125 and len(knees) == len(legs)) or short:
+                return True, len(legs) == 2
+            if thigh_ang < 30 and (knee is None or knee > 150):
+                return False, len(legs) == 2 and knee is not None
+        # fallback: legs fold under the hips (vertical hip-to-ankle gap short compared with the torso)
+        if hip is not None and ank is not None and torso > 0:
+            return abs(ank[1] - hip[1]) / torso < 0.75, False
+        return False, False

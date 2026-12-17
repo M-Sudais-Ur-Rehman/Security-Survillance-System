@@ -15,6 +15,7 @@ import { useLive, useLiveStore } from "@/lib/live";
 import { cn, deviceColor, sevStyle, titleCase } from "@/lib/utils";
 import { Button, Card, CardHeader, CountUp, EmptyState, Gauge, SeverityBadge, Stat, StatusDot, Tabs } from "@/components/ui";
 import VideoTile from "@/components/VideoTile";
+import { HIDDEN } from "@/components/layout/nav";
 import MapView from "@/components/MapView";
 import EventItem from "@/components/EventItem";
 
@@ -35,7 +36,7 @@ export default function OverviewPage() {
   const setup = useSetupSteps(isAdmin(user) && !hideSetup);
   const devicesLoaded = useLive((s) => s.devicesLoaded);
   useEffect(() => { // very first sign-in of an admin on an empty system: open the setup guide
-    if (isAdmin(user) && devicesLoaded && devices.length === 0 && !localStorage.getItem("cc.setupSeen")) nav("/setup");
+    if (!HIDDEN.has("/setup") && isAdmin(user) && devicesLoaded && devices.length === 0 && !localStorage.getItem("cc.setupSeen")) nav("/setup");
   }, [devicesLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const since = useMemo(() => new Date(Date.now() - 24 * 3600e3).toISOString(), []);
   const { data: history = [] } = useApi<EventRow[]>(`/api/events?since=${encodeURIComponent(since)}&limit=1000`, [liveEvents.length > 0 ? Math.floor(liveEvents.length / 10) : 0]);
@@ -99,7 +100,7 @@ export default function OverviewPage() {
 
   return (
     <div className="space-y-5 p-4 lg:p-6">
-      {isAdmin(user) && !hideSetup && setup.loaded && !setup.complete && (
+      {!HIDDEN.has("/setup") && isAdmin(user) && !hideSetup && setup.loaded && !setup.complete && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-brand/30 bg-gradient-to-r from-brand/10 to-violet-500/5 px-4 py-3">
           <Rocket size={18} className="text-brand" aria-hidden />
           <div className="flex-1 text-sm"><b className="text-white">Finish setting up</b> <span className="text-slate-400">· {setup.done} of {setup.total} steps done. Next: {setup.steps.find((s) => !s.done)?.title}</span></div>
@@ -150,7 +151,7 @@ export default function OverviewPage() {
             <Button size="sm" variant="outline" onClick={() => nav("/alerts?status=mine")}><UserCheck size={14} /> My alerts{counts?.mine ? ` (${counts.mine})` : ""}</Button>
             <Button size="sm" variant="outline" onClick={() => nav("/live")}><PlayCircle size={14} /> Live wall</Button>
             <Button size="sm" variant="outline" onClick={() => nav("/map")}><MapPinned size={14} /> Live map</Button>
-            <Button size="sm" variant="outline" onClick={() => nav("/reports")}><BarChart3 size={14} /> Reports</Button>
+            {!HIDDEN.has("/reports") && <Button size="sm" variant="outline" onClick={() => nav("/reports")}><BarChart3 size={14} /> Reports</Button>}
             <div className="ml-auto flex items-center gap-4 text-xs text-slate-400">
               <span className="flex items-center gap-1.5"><Timer size={13} className="text-amber-300" /> avg response <b className="font-mono text-slate-200">{fmtDuration(counts?.mtta_24h_seconds)}</b></span>
               <span className="flex items-center gap-1.5"><Film size={13} className="text-brand" /> <b className="font-mono text-slate-200">{recsToday}</b> clips today</span>

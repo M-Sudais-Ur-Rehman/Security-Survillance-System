@@ -162,3 +162,272 @@ def test_raised_fast_fists_are_punching():
         rec([d], 1000 + i / 10)
         labels.append(d.action)
     assert "punching" in labels
+
+
+# ---- 2026-12-17 live review: posture confusion and neck-holding reported as punching ----
+
+def _seated(cx=200.0, top=100.0, torso=100.0, facing_camera=False):
+    """Upright torso, thighs raised (side view) or foreshortened (facing the camera), shins down."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[7] = (cx - 25, sh_y + 50, 0.9); k[8] = (cx + 25, sh_y + 50, 0.9)
+    k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    if facing_camera:
+        k[13] = (cx - 15, hip_y + 30, 0.9); k[14] = (cx + 15, hip_y + 30, 0.9)
+    else:
+        k[13] = (cx + 80, hip_y + 5, 0.9); k[14] = (cx + 85, hip_y + 5, 0.9)
+    k[15] = (k[13, 0], k[13, 1] + 85, 0.9); k[16] = (k[14, 0], k[14, 1] + 85, 0.9)
+    return k
+
+
+def _box(k):
+    return (k[:, 0].min() - 10, k[:, 1].min() - 10, k[:, 0].max() + 10, k[:, 1].max() + 10)
+
+
+@pytest.mark.parametrize("facing", [False, True])
+def test_seated_person_is_sitting_not_standing_or_lying(facing):
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(20):
+        k = _seated(facing_camera=facing)
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert labels[-1] == "sitting", labels
+    assert rec.posture_sure[1]
+
+
+def test_standing_still_is_standing():
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = _body(200, 100, 300)
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "standing"
+
+
+def test_seated_with_legs_stretched_out_is_not_lying():
+    # wide box from legs stretched forward, but the torso is upright
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = _seated()
+        k[13] = (290, 235, 0.9); k[14] = (295, 235, 0.9); k[15] = (380, 240, 0.9); k[16] = (385, 240, 0.9)
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action != "lying"
+
+
+def test_lying_on_the_floor_is_lying():
+    rec = ActionRecognizer()
+    for i in range(20):
+        k = np.zeros((17, 3)); k[:, 2] = 0.9
+        xs = {0: 100, 5: 140, 6: 140, 7: 180, 8: 180, 9: 220, 10: 220, 11: 240, 12: 240, 13: 320, 14: 320, 15: 400, 16: 400}
+        for j, x in xs.items():
+            k[j, 0], k[j, 1] = x, 300 + (5 if j % 2 else -5)
+        d = Detection(1, (90, 280, 410, 320), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "lying"
+
+
+def test_hand_quickly_to_the_neck_is_not_punching():
+    # fast wrist movement above the hips, but the hand ends at the neck (holding the neck in pain)
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(30):
+        k = _body(200, 100, 200)
+        neck = (200.0, 100 + 0.2 * 200)
+        if i % 2:
+            k[9, :2] = (neck[0] - 8, neck[1] + 5)
+        else:
+            k[9, :2] = (neck[0] - 30, neck[1] + 45)
+        k[10, :2] = k[9, :2]
+        d = Detection(1, (150, 100, 250, 300), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "punching" not in labels
+
+
+def test_clear_geometry_overrides_learned_posture_and_neck_punch():
+    from app.ml.learning.live import LearnedActionRecognizer
+    r = LearnedActionRecognizer()
+    rec = r.rules
+    for i in range(10):
+        k = _seated()
+        rec([Detection(1, _box(k), 0.9, k)], 1000 + i / 10)
+    assert r._geometry_wins(1, "sitting", "standing")
+    assert r._geometry_wins(1, "sitting", "other")
+    assert r._geometry_wins(1, "walking", "lying")
+    # hand at the neck: the model's "punching" is not believed
+    for i in range(4):
+        k = _body(200, 100, 200)
+        k[9, :2] = k[10, :2] = (195, 145)
+        rec([Detection(2, (150, 100, 250, 300), 0.9, k)], 1001 + i / 10)
+    assert r._geometry_wins(2, "standing", "punching")
+
+
+def test_walking_towards_the_camera_is_walking():
+    """2026-12-17 review: only standing/sitting/falling were shown; walking straight at a phone camera barely
+    moves the box centre, so it read as standing. Alternating ankles and a growing box both mean walking."""
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(20):
+        h = 200 + i * 2  # slowly getting closer
+        k = _body(200, 100, h)
+        swing = 12 if (i // 2) % 2 else -12
+        k[15, 1] += swing; k[16, 1] -= swing
+        k[15, 0], k[16, 0] = 190, 210
+        d = Detection(1, (150, 100, 250, 100 + h), 0.9, k)
+        rec([d], 1000 + i / 5)
+        labels.append(d.action)
+    assert labels[-1] == "walking", labels
+
+
+def test_standing_with_feet_still_stays_standing():
+    rec = ActionRecognizer()
+    rng = np.random.default_rng(0)
+    for i in range(20):
+        k = _body(200, 100, 300)
+        k[:, :2] += rng.normal(0, 1.0, (17, 2))
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 5)
+    assert d.action == "standing"
+
+
+def test_head_and_shoulders_view_is_never_lying_or_falling():
+    """2026-12-17 live test: a close-up phone view (no hips/knees) produced 35 lying/fall events in 5 minutes."""
+    from app.ml.anomaly import AnomalyDetector
+    rec, an = ActionRecognizer(), AnomalyDetector()
+    labels, events = [], []
+    for i in range(30):
+        k = _body(200, 100, 200)
+        k[11:17, 2] = 0.0  # hips, knees, ankles out of frame
+        k[5, 0], k[6, 0] = 120 + (i % 3) * 10, 280  # wide shoulders, drifting
+        d = Detection(1, (100, 100, 300, 260 + (i % 4) * 5), 0.9, k)
+        rec([d], 1000 + i / 5)
+        labels.append(d.action)
+        events += an([d], 1000 + i / 5, (640, 480))
+    events += an([], 1000 + 31 / 5, (640, 480))
+    assert not {"lying", "falling", "sitting"} & set(labels), labels
+    assert not [e for e in events if e.type == "fall"]
+
+
+def _floor_sit(cx=200.0, top=200.0, torso=100.0):
+    """Cross-legged on the floor: upright torso, hips at the bottom, knees out to the sides at hip height."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[9] = (cx - 25, hip_y - 20, 0.9); k[10] = (cx + 25, hip_y - 20, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    k[13] = (cx - 60, hip_y + 8, 0.9); k[14] = (cx + 60, hip_y + 8, 0.9)
+    k[15] = (cx + 15, hip_y + 12, 0.9); k[16] = (cx - 15, hip_y + 12, 0.9)
+    return k
+
+
+def test_sitting_on_the_floor_and_gesturing_is_sitting():
+    """2026-12-17 capture: sitting on the floor was called walking (hands moving shifted the box)."""
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    labels = []
+    for i in range(30):
+        k = _floor_sit()
+        wave = 60 if i % 2 else -60  # arms waving widen the box from side to side
+        k[9, 0] += wave; k[10, 0] += wave
+        crossed = 10 if (i // 2) % 2 else -10
+        k[15, 0] += crossed; k[16, 0] -= crossed
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 8)
+        labels.append(d.action)
+    assert labels[-10:] == ["sitting"] * 10, labels
+
+
+def _kneel(cx=200.0, top=100.0, torso=100.0):
+    """Upright kneeling seen from the front: thighs vertical, knees on the floor, shins hidden behind."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    k[13] = (cx - 14, hip_y + 80, 0.9); k[14] = (cx + 14, hip_y + 80, 0.9)
+    k[15, 2] = k[16, 2] = 0.1  # ankles hidden behind the knees
+    return k
+
+
+def test_kneeling_is_kneeling_not_standing():
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel()
+        d = Detection(1, (170, 90, 230, k[13, 1] + 8), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "kneeling"
+
+
+def test_standing_cut_off_at_the_knees_is_not_kneeling():
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel(top=230)
+        d = Detection(1, (170, 220, 230, 480), 0.9, k)  # box runs into the bottom edge of the picture
+        rec([d], 1000 + i / 10)
+    assert d.action not in ("kneeling", "sitting")
+
+
+def test_close_shot_growing_fast_is_not_running():
+    """2026-12-17 capture: a phone brought close made the box grow fast; that is not running."""
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(15):
+        h = 200 * (1.25 ** i)
+        k = _body(320, 50, h)
+        d = Detection(1, (320 - h / 4, 50, 320 + h / 4, 50 + h), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "running" not in labels, labels
+
+
+def test_running_across_the_picture_is_running():
+    rec = ActionRecognizer()
+    for i in range(15):
+        cx = 100 + 40 * i  # 2 body heights/s at 10 fps for a 200 px person
+        k = _body(cx, 100, 200)
+        d = Detection(1, (cx - 50, 100, cx + 50, 300), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "running"
+
+
+def test_blurred_frame_cannot_start_a_fall_or_a_run():
+    rec = ActionRecognizer()
+    for i in range(10):
+        k = _body(200, 100, 300)
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "standing"
+    for i in range(3):  # smeared frames: the keypoints jump far and low
+        k = _body(500 + 100 * i, 300, 100, tilt=80)
+        d = Detection(1, (420, 300, 620, 400), 0.9, k)
+        d.blurred = True
+        rec([d], 1001 + i / 10)
+        assert d.action == "standing"
+
+
+def test_blur_gate_flags_only_frames_much_blurrier_than_usual():
+    import cv2
+    from app.ml.blur_gate import BlurGate
+    rng = np.random.default_rng(1)
+    sharp = (rng.random((480, 640, 3)) * 255).astype(np.uint8)
+    blurred = cv2.GaussianBlur(sharp, (21, 21), 8)
+    gate = BlurGate(ratio=0.35)
+    flags = []
+    for img in [sharp] * 8 + [blurred] + [sharp] * 2 + [blurred] * 8:
+        d = Detection(1, (100, 100, 300, 450), 0.9, None)
+        gate(img, [d])
+        flags.append(d.blurred)
+    assert flags[:8] == [False] * 8
+    assert flags[8] is True and flags[9] is False
+    assert flags[11:16] == [True] * 5
+    assert flags[16] is False  # a long blurred stretch becomes the new normal

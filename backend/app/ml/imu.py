@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .fall import FallDetector
-from .har import ActivityTracker, HeuristicHAR
+from .har import ActivityTracker, HeuristicHAR, fuse
 from .imu_signal import CHANNELS, G, LABELS, TARGET_HZ, WINDOW, make_features
 from .types import DetectedEvent
 
@@ -42,6 +42,16 @@ class ImuSnapshot:
     gyro: float  # |w| deg/s (latest)
     raw: dict
     model: str
+
+
+def split_still(p: np.ndarray, posture: str) -> np.ndarray:
+    """A still-merged model puts all still probability on "standing": hand it to the calibrated posture."""
+    p = p.copy()
+    still = sum(float(p[LABELS.index(k)]) for k in ("standing", "sitting", "lying"))
+    for k in ("standing", "sitting", "lying"):
+        p[LABELS.index(k)] = 0.0
+    p[LABELS.index(posture if posture in ("standing", "sitting", "lying") else "standing")] = still
+    return p
 
 
 class WearableAnalyzer:
@@ -174,9 +184,7 @@ class WearableAnalyzer:
                 p_heur = self.heur.predict(x)
                 p = p_heur
                 if self.model is not None:
-                    p = self.model.predict(x)
-                    # posture is better from calibrated gravity when the model is unsure among static classes
-                    p = 0.85 * p + 0.15 * p_heur
+                    p = fuse(self.model.predict(x), p_heur, x, calibrated=self.heur.upright is not None)
                 p_fall = float(p[LABELS.index("fall")])
                 self.tracker.update(p)
                 self.posture = self.tracker.label if self.tracker.label in ("standing", "sitting", "lying") else "upright"

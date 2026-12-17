@@ -81,6 +81,9 @@ fusion_mod.MAX_CAMERA_DISTANCE_M = settings.fusion_max_camera_distance_m
 MIN_VISIBLE_KP = 7  # action events need a reasonably complete skeleton (not a head-and-shoulders crop)
 
 
+PRIVACY_MAX_PENDING = 2
+
+
 def pose_ok(d: Detection) -> bool:
     if d.keypoints is None:
         return False
@@ -122,6 +125,10 @@ class DevicePipeline:
         self.device_id = device_id
         self.privacy = PrivacyFilter(privacy_masks or [], blur_faces or "off")
         self._privacy_exec: ThreadPoolExecutor | None = None
+        self._privacy_pending = 0
+        self._handoff: tuple[bytes, np.ndarray] | None = None  # newest frame from a pulled source's reader thread
+        self._handoff_scheduled = False
+        self._handoff_lock = threading.Lock()
         self.name = name
         self.kind = kind
         target = settings.phone_max_fps if kind == "phone" else min(settings.live_fps, 15.0)
@@ -149,6 +156,8 @@ class DevicePipeline:
         self._ml_ready = False
         self._ml_loading: asyncio.Task | None = None
         self.pose = self.actions = self.interactions = self.anomalies = self.faces = None
+        self.kp_filter = None
+        self.blur_gate = None
         self.loop = asyncio.get_running_loop()
         self.sensors = SensorNode(device_id, name, self._emit)  # GPS + wearable IMU (docs/SENSORS.md)
         self.tasks = [asyncio.create_task(self._analysis_loop()), asyncio.create_task(self._health_loop())]
@@ -162,8 +171,12 @@ class DevicePipeline:
         from ..ml.anomaly import AnomalyDetector
         from ..ml.face_stage import FaceStage
         from ..ml.learning.live import LearnedActionRecognizer, LearnedInteractionDetector
+        from ..ml.blur_gate import BlurGate
+        from ..ml.keypoint_filter import KeypointFilter
         from ..ml.pose_tracker import PoseTracker
         self.pose = PoseTracker()
+        self.kp_filter = KeypointFilter() if settings.keypoint_filter else None
+        self.blur_gate = BlurGate() if settings.blur_gate else None
         self.actions = LearnedActionRecognizer(self.device_id)
         self.interactions = LearnedInteractionDetector(self.actions, self.device_id)
         self.anomalies = AnomalyDetector()
@@ -196,6 +209,11 @@ class DevicePipeline:
             # decode -> mask zones / pixelate faces -> re-encode off the event loop, in arrival order
             if self._privacy_exec is None:
                 self._privacy_exec = ThreadPoolExecutor(1, thread_name_prefix=f"privacy{self.device_id}")
+            # each waiting job holds a decoded frame (several MB): never let more than a couple queue up
+            if self._privacy_pending >= PRIVACY_MAX_PENDING:
+                self.stats.on_dropped()
+                return
+            self._privacy_pending += 1
             fut = self.loop.run_in_executor(self._privacy_exec, self._apply_privacy, jpeg, img)
             fut.add_done_callback(lambda f: self._accept_private(f, t_capture_ms, seq))
             return
@@ -213,6 +231,7 @@ class DevicePipeline:
         return cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes(), zoned
 
     def _accept_private(self, fut, t_capture_ms: float | None, seq: int | None) -> None:
+        self._privacy_pending -= 1  # done callbacks run on the event loop, like on_frame
         try:
             jpeg, img = fut.result()
         except Exception:
@@ -244,8 +263,24 @@ class DevicePipeline:
         self.frame_event.set()
 
     def on_frame_threadsafe(self, img: np.ndarray, jpeg: bytes, t_capture: float) -> None:
-        """Called by CaptureSource reader threads."""
-        self.loop.call_soon_threadsafe(self.on_frame, jpeg, None, None, img)
+        """Called by CaptureSource reader threads.
+
+        Newest frame wins: the reader thread parks the frame in a slot and wakes the event loop only when no
+        wake-up is already waiting. Scheduling one callback per frame let decoded frames (a few MB each) pile up
+        in the loop's queue whenever the loop was busy, which grew the server by gigabytes in minutes."""
+        with self._handoff_lock:
+            self._handoff = (jpeg, img)
+            if self._handoff_scheduled:
+                return
+            self._handoff_scheduled = True
+        self.loop.call_soon_threadsafe(self._take_handoff)
+
+    def _take_handoff(self) -> None:
+        with self._handoff_lock:
+            item, self._handoff = self._handoff, None
+            self._handoff_scheduled = False
+        if item is not None:
+            self.on_frame(item[0], None, None, item[1])
 
     def on_source_status(self, status: str, error: str | None) -> None:
         def apply() -> None:
@@ -331,6 +366,12 @@ class DevicePipeline:
             self.last_det_ts = time.time()
             if self.latest is item:  # nothing newer arrived: show this frame with its exact detections
                 self._publish_frame(item, self.last_dets, live=False)
+            if settings.debug_dump_dir:
+                try:
+                    from . import debug_dump
+                    debug_dump.dump(self.device_id, dets, events, item.jpeg, time.time())
+                except Exception:
+                    log.exception("debug dump failed")
             for hook in frame_hooks:
                 try:
                     hook(self.device_id, dets, events, time.time())
@@ -367,7 +408,12 @@ class DevicePipeline:
             return [], events, (w, h)
         t = time.time()
         dets = self.pose(det_img)
+        if self.kp_filter is not None:
+            self.kp_filter(dets, now)  # smoothing + short gap filling before anything reads keypoints
+        if self.blur_gate is not None:
+            self.blur_gate(det_img, dets)  # marks motion-blurred people; their frames don't drive actions
         self.timings["pose_ms"] = (time.time() - t) * 1000
+        getattr(self.actions, "rules", self.actions).frame_size = (w, h)
         self.actions(dets, now)
         face_only, face_events = self.faces(det_img, dets, now)
         self.timings.update(self.faces.timings)
@@ -375,7 +421,7 @@ class DevicePipeline:
 
         for d in dets:  # specific-action detection (rules decide which actions alert)
             if d.action not in QUIET_ACTIONS and pose_ok(d) and \
-                    (d.action_conf is None or d.action_conf >= settings.action_event_min_conf):
+                    (d.action_conf is None or d.action_conf >= settings.event_min_conf(d.action)):
                 events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
         events += self.interactions(dets, now)
         events += self.anomalies(dets, now, (w, h))

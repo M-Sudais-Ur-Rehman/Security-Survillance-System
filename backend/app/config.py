@@ -48,9 +48,18 @@ class Settings(BaseSettings):
     face_every_n: int = 1          # run the face detector every N analysed frames
 
     # Cross-camera re-identification (app/ml/reid.py)
+    keypoint_filter: bool = True      # One Euro smoothing + short gap filling of pose keypoints per track
+    blur_gate: bool = True            # ignore a person's motion-blurred frames for action decisions
+    blur_ratio: float = 0.35          # blurred = crop sharpness below this share of the track's usual sharpness
+    auth_disabled: bool = False       # true = no login page (closed test network only: everyone is admin)
+    debug_dump_dir: str = ""          # diagnostics: dump per-frame detections + some JPEGs here (empty = off)
+    debug_dump_seconds: float = 180.0
     reid_enabled: bool = True
     reid_face_threshold: float = 0.45   # track-averaged ArcFace similarity to link two sightings
-    reid_body_threshold: float = 0.70   # only used if models/reid.onnx (person re-ID network) exists
+    reid_body_threshold: float = 0.70   # body re-ID similarity to link two sightings (body model installed)
+    reid_body_recent_threshold: float = 0.45  # weaker body match accepted for people who left this camera recently
+    reid_recent_seconds: float = 60.0
+    reid_face_reject: float = 0.10      # a body match is refused when the faces are this dissimilar
     reid_window_minutes: float = 30.0   # live tracks bind to an identity seen within this window first
     # Persistent identities + duplicate detection (app/ml/reid.py, app/api/identities.py)
     identity_retention_days: float = 30.0        # identities are re-matched (by face) for this long
@@ -85,6 +94,15 @@ class Settings(BaseSettings):
     stgcn_epochs: int = 80
     action_hold_frames: int = 2  # a new action label must win this many frames in a row before it is shown
     action_event_min_conf: float = 0.5  # learned-model action events below this probability are not raised
+    # per-label overrides: classes the model over-predicts from everyday movement need more confidence
+    action_event_min_conf_by_label: str = "medical_distress=0.75,hands_up=0.75"
+
+    def event_min_conf(self, label: str) -> float:
+        for item in self.action_event_min_conf_by_label.split(","):
+            k, _, v = item.partition("=")
+            if k.strip() == label and v.strip():
+                return float(v)
+        return self.action_event_min_conf
     action_auto_retrain_after: int = 25  # retrain after this many new human-labelled samples (0 = off)
     action_retrain_hours: float = 0.0  # also retrain on a timer if there is new data (0 = off)
     action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted

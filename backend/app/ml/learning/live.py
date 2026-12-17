@@ -22,7 +22,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 from ...config import settings
-from ..actions import ActionRecognizer
+from ..actions import POSTURES, ActionRecognizer, full_body
 from ..interaction import InteractionDetector
 from ..types import DetectedEvent, Detection
 from .registry import get_registry
@@ -98,7 +98,7 @@ class TrackBuffer:
 
     def add(self, dets: list[Detection], now: float) -> None:
         for d in dets:
-            if d.keypoints is None:
+            if d.keypoints is None or d.blurred:  # blurred frames would teach the window guessed joints
                 continue
             b = self.buf[d.track_id]
             b.append((now, np.asarray(d.keypoints, dtype=np.float32).copy(), np.asarray(d.bbox, dtype=np.float32)))
@@ -155,7 +155,8 @@ class LearnedActionRecognizer:
             self.stable.state.clear()
             self.version = version
         if clf is not None:
-            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2]
+            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2 and full_body(d.keypoints)
+                     and not d.blurred]
             if ready:
                 windows = [self.window(d.track_id) for d in ready]
                 probs = clf.predict_proba(windows)
@@ -164,8 +165,14 @@ class LearnedActionRecognizer:
                     s = p if prev is None or prev.shape != p.shape else SMOOTH * prev + (1 - SMOOTH) * p
                     self.smooth[d.track_id] = s
                     i = int(s.argmax())
+                    rule = d.action
                     d.action, d.action_conf = clf.classes[i], float(s[i])
-                    self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
+                    d.rule_action, d.model_action = rule, d.action
+                    if self._geometry_wins(d.track_id, rule, d.action):
+                        d.action = rule
+                        d.action_conf = float(s[clf.classes.index(rule)]) if rule in clf.classes else None
+                    else:
+                        self.pseudo.maybe(d.track_id, w, d.action, d.action_conf, self.device_id)
         for d in dets:
             shown, d.action_stable = self.stable.update(d.track_id, d.action)
             if shown != d.action:  # held back by hysteresis: show the previous label (and its probability)
@@ -173,6 +180,30 @@ class LearnedActionRecognizer:
                 s = self.smooth.get(d.track_id)
                 if s is not None and clf is not None and shown in clf.classes:
                     d.action_conf = float(s[clf.classes.index(shown)])
+
+    def _geometry_wins(self, tid: int, rule: str | None, learned: str) -> bool:
+        """Where the pose geometry is unambiguous it overrides the learned model, which was trained mostly on
+        eye-level lab footage (NTU) and mixes up postures from CCTV angles.
+
+        * standing / sitting / lying: the rules measure torso tilt, thigh angle and knee bend directly. When both
+          legs and the torso are clearly visible, the geometric posture is kept.
+        * punching needs the fist to travel away from the body: a hand brought fast to the neck or face (holding
+          the neck in pain, a phone call) was reported as a punch.
+        * a lying label on someone who is walking across the frame is a model error."""
+        if rule is None or rule == learned:
+            return False
+        if learned == "other":  # the model only knows "something harmless"; the rules say which posture
+            return True
+        if learned in POSTURES and rule in POSTURES:
+            return self.rules.posture_sure.get(tid, False)
+        if learned == "punching":
+            return not self.rules.arm_extended(tid)
+        if learned == "lying" and rule in ("walking", "running"):
+            return True
+        if learned in ("falling", "lying") and rule in ("standing", "walking", "running", "sitting") \
+                and self.rules.posture_sure.get(tid, False):
+            return True  # the geometry clearly sees an upright or seated body
+        return False
 
     @property
     def model_version(self) -> int:
@@ -211,7 +242,11 @@ class LearnedInteractionDetector:
         events = [e for e in rule_events if e.type == "approach"]
         pairs, windows = [], []
         for i, a in enumerate(dets):
+            if not full_body(a.keypoints):
+                continue
             for b in dets[i + 1:]:
+                if not full_body(b.keypoints):
+                    continue  # the pair model was trained on whole bodies; a head-and-shoulders pair is a guess
                 scale = max((a.height + b.height) / 2, 1.0)
                 if math.dist(a.center, b.center) / scale > PAIR_MAX_DIST:
                     continue

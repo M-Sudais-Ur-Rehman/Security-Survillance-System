@@ -35,12 +35,12 @@ def test_mirror_is_an_involution_and_keeps_features_sane():
     assert handcrafted(mirror(pw)).shape == handcrafted(pw).shape
 
 
-def test_rules_confuse_sitting_with_standing():
-    """The bug the operator saw: rules call this sitting pose 'standing'."""
+def test_rules_recognise_sitting_from_leg_geometry():
+    """The bug the operator saw (rules called this seated pose 'standing') is fixed by thigh angle / knee bend."""
     rng = np.random.default_rng(1)
     pred, _ = predict_labels(RulesBaseline("action", settings.labels_for("action")),
                              [action_window("sitting", rng) for _ in range(5)])
-    assert "sitting" not in pred
+    assert pred == ["sitting"] * 5
 
 
 def _fill(task, kinds, make, groups=6, per_group=5, seed=2):

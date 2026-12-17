@@ -73,13 +73,15 @@ INTERACTIONS: dict[str, tuple[str, str, str | None]] = {
     "hit_with_object": ("conflict", "hitting someone with an object", "critical"),
     "knife_threat": ("conflict", "threatening someone with a knife", "critical"),
     "gun_threat": ("conflict", "pointing a gun at someone", "critical"),
+    "armed_threat": ("conflict", "threatening or hitting someone with a weapon or object (coarse class)", "critical"),
     "pickpocketing": ("theft", "hand in someone else's pocket or bag", "high"),
     "snatching": ("theft", "grabbing someone's belongings", "high"),
+    "theft": ("theft", "pickpocketing or snatching (coarse class)", "high"),
 }
 
 # actions that are not stored as events at all (everything else is logged and searchable; only labels
 # with a severity above raise an alert by default)
-QUIET_ACTIONS = frozenset({"standing", "walking", "unknown", "other"})
+QUIET_ACTIONS = frozenset({"standing", "walking", "kneeling", "unknown", "other"})
 
 # the old 9 + 6 label defaults (kept so existing datasets/models stay valid)
 LEGACY_ACTIONS = ["standing", "walking", "running", "sitting", "lying", "falling", "hands_up", "punching", "kicking"]

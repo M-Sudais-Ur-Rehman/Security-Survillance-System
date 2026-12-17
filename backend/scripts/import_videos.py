@@ -87,9 +87,13 @@ def le2i_labels(video: Path):
                 start, end = int(lines[0]), int(lines[1])
             except (IndexError, ValueError):
                 return None
+            # Frames well before the fall (people walking, sitting, standing) and videos with no fall are kept
+            # as "other". Dropping them (as before 2026-12-17) left falls as the only clips extracted with our
+            # own pose model, and the model learned "YOLO-looking skeleton = fall" (96% falls on live video).
             if start <= 0:  # no fall in this video
-                return lambda f: None
-            return lambda f: "falling" if start <= f + 1 <= end else ("lying" if f + 1 > end + 15 else None)
+                return lambda f: "other"
+            return lambda f: ("falling" if start <= f + 1 <= end else "lying" if f + 1 > end + 15
+                              else "other" if f + 1 < start - 15 else None)
     return None
 
 

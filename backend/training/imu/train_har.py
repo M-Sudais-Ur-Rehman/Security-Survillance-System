@@ -144,6 +144,10 @@ def main() -> None:
     ap.add_argument("--min-accuracy", type=float, default=0.90,
                     help="only install the model (into --out) if held-out accuracy reaches this; else it stays in "
                          "<out>/rejected/ and the exit code is 2")
+    ap.add_argument("--merge-static", action="store_true",
+                    help="train standing/sitting/lying as one 'still' class (stored as standing); the server then "
+                         "takes the posture from the per-wearer gravity calibration. Phone placement differs too "
+                         "much between datasets for a model to learn posture from tilt.")
     ap.add_argument("--pause-ms", type=float, default=0.0, help="sleep between batches (keeps GPU temps down)")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -155,6 +159,8 @@ def main() -> None:
         raise SystemExit(f"No datasets found under {args.data}. See training/imu/README.md")
     data = build(segs)
     x, y = data["x"], data["y"]
+    if args.merge_static:
+        y = np.where(np.isin(y, [LABELS.index("sitting"), LABELS.index("lying")]), LABELS.index("standing"), y)
     test = split_subjects(data["subject"], data["source"], args.test_frac, args.seed)
     xtr, ytr, xte, yte = x[~test], y[~test], x[test], y[test]
     counts = np.bincount(ytr, minlength=len(LABELS))
@@ -209,7 +215,8 @@ def main() -> None:
             "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "device": dev_name,
             "datasets": sorted(set(data["source"].tolist())), "train_windows": int(len(xtr)),
             "test_windows": int(len(xte)), "metrics": {k: v for k, v in final.items() if k != "confusion"},
-            "synthetic": bool(args.synthetic), "min_accuracy": args.min_accuracy, "passed_gate": bool(passed)}
+            "synthetic": bool(args.synthetic), "min_accuracy": args.min_accuracy, "passed_gate": bool(passed),
+            "static_merged": bool(args.merge_static)}
     (dest / "har_tcn.json").write_text(json.dumps(meta, indent=2))
     (dest / "report.md").write_text(report_md(final, meta))
     if passed:

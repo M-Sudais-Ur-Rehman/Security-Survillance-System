@@ -9,8 +9,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    if (!getToken()) return setReady(true);
-    api<User>("/api/auth/me").then(setUser).catch(() => localStorage.removeItem("token")).finally(() => setReady(true));
+    // AUTH_DISABLED on the server: sign in automatically, no login page
+    const auto = () => api<{ access_token: string; user: User }>("/api/auth/auto", { method: "POST" })
+      .then((res) => { localStorage.setItem("token", res.access_token); setUser(res.user); })
+      .catch(() => { /* login required */ });
+    if (!getToken()) { auto().finally(() => setReady(true)); return; }
+    api<User>("/api/auth/me").then(setUser)
+      .catch(() => { localStorage.removeItem("token"); return auto(); })
+      .finally(() => setReady(true));
   }, []);
 
   async function login(username: string, password: string, remember = true) {

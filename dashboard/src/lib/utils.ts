@@ -22,7 +22,7 @@ export const titleCase = (s: string) => s.replace(/[_-]+/g, " ").replace(/\b\w/g
 
 /** Fallback label list when the action-learning API isn't deployed yet. */
 export const DEFAULT_LABELS = {
-  action: ["standing", "walking", "running", "sitting", "lying", "falling", "hands_up", "punching", "kicking", "bending", "waving", "climbing", "loitering"],
+  action: ["standing", "walking", "running", "sitting", "kneeling", "lying", "falling", "hands_up", "punching", "kicking", "bending", "waving", "climbing", "loitering"],
   interaction: ["none", "talking", "handshake", "hugging", "pushing", "fighting", "following", "handing_object"],
 };
 

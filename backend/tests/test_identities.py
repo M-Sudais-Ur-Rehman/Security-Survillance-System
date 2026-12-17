@@ -235,3 +235,78 @@ def test_identity_api_persistence_and_operator_tools():
     ev = see(fresh, 4, 1, alice, T + 400)
     assert ev and ev[0].data["global_id"] == "G1"
     assert ga == 1
+
+
+def test_unnamed_person_without_face_still_gets_a_number():
+    """2026-12-17 review: people with their back to the camera (no face, no body model) had no number."""
+    r = new_reid()
+    d = None
+    for i in range(6):
+        d = det(4)
+        r.observe(1, "cam1", [d], None, 2000 + i * 0.2)
+    assert d.global_id == "G1"
+
+
+def test_returning_person_gets_the_same_number_back():
+    """Numbered first without evidence, then the face shows: the person seen earlier keeps their number."""
+    r = new_reid()
+    alice = person()
+    see(r, 1, 1, alice, 1000)                              # G1, seen with face, then leaves
+    for i in range(6):                                     # comes back, back to the camera at first
+        r.observe(1, "cam1", [det(9)], None, 1100 + i * 0.2)
+    assert r.tracks[(1, 9)].provisional
+    d = None
+    for i in range(3):                                     # turns round
+        d = det(9, noisy(alice))
+        r.observe(1, "cam1", [d], None, 1102 + i * 0.2)
+    assert d.global_id == "G1"
+    assert [g.gid for g in r.ids.values()] == [1]
+
+
+def test_face_only_detection_on_a_body_is_the_same_person():
+    """Close to the phone the face detector and YOLO both report one person: it must stay one number."""
+    r = new_reid()
+    alice = person()
+    gids = set()
+    for i in range(6):
+        body = Detection(track_id=1, bbox=(100, 50, 300, 300), conf=0.9, source="body")
+        face = Detection(track_id=1_000_001, bbox=(150, 40, 250, 150), conf=0.9, source="face")
+        face.face_embedding = noisy(alice)
+        r.observe(1, "cam1", [body, face], None, 3000 + i * 0.2)
+        gids.add(body.global_id)
+        assert face.global_id is None
+    assert gids - {None} == {"G1"}
+    assert len(r.ids) == 1
+
+
+def test_body_match_when_the_face_is_too_weak_to_match():
+    """A returning person seen far away: their face embedding matches nobody, but the body does."""
+    from app.ml.reid import _Track
+    r = new_reid()
+    g = r._new(1000)
+    body = RNG.normal(size=256); body /= np.linalg.norm(body)
+    g.body_sig, g.last_seen = body, 1000
+    g.face_sig = person()
+    t = _Track(faces=[noisy(blend(g.face_sig, person(), 0.3), 0.05) for _ in range(3)],
+               bodies=[body + 0.01 * RNG.normal(size=256) for _ in range(3)])
+    gid, score, via, info = r._match(t, set(), 1010)
+    assert (gid, via) == (g.gid, "body"), info
+    # but a face that clearly belongs to someone else vetoes the body match
+    t2 = _Track(faces=[noisy(-g.face_sig, 0.01) for _ in range(3)], bodies=t.bodies)
+    assert r._match(t2, set(), 1010)[0] is None
+
+
+def test_tracker_split_keeps_the_number():
+    """One person, the tracker loses them for a moment and starts a new track nearby: same number."""
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)], None, 4000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    d = Detection(track_id=2, bbox=(110, 55, 170, 255), conf=0.9)
+    r.observe(1, "cam1", [d], None, 4000 + 6 * 0.2 + 0.8)
+    assert d.global_id == f"G{first}"
+    # far away and later = not continuity
+    d3 = Detection(track_id=3, bbox=(500, 50, 560, 250), conf=0.9)
+    for i in range(6):
+        r.observe(1, "cam1", [d3], None, 4010 + i * 0.2)
+    assert d3.global_id != f"G{first}"

@@ -158,3 +158,60 @@ def test_tracker_hysteresis():
     tr.update(run)
     tr.update(run)
     assert tr.label == "running"
+
+
+# ---- 2026-12-17 live review: learned HAR mixed up postures, walking vs stairs, missed running ----
+
+def _win(kind):
+    from app.ml.imu_signal import CHANNELS, TARGET_HZ, WINDOW
+    t = np.arange(WINDOW) / TARGET_HZ
+    x = np.zeros((CHANNELS, WINDOW), np.float32)
+    x[1] = 1.0  # gravity along the phone's long axis (upright, pocket)
+    amp, f = {"still": (0.0, 0.0), "walk": (0.3, 1.8), "run": (0.9, 2.8)}[kind]
+    x[1] += amp * np.sin(2 * np.pi * f * t)
+    x[6] = np.abs(x[1]) + np.random.default_rng(0).normal(0, 0.005, WINDOW)
+    return x
+
+
+def _p(**kw):
+    from app.ml.imu_signal import LABELS
+    p = np.full(len(LABELS), 0.01, np.float32)
+    for k, v in kw.items():
+        p[LABELS.index(k)] = v
+    return p / p.sum()
+
+
+def _top(p):
+    from app.ml.imu_signal import LABELS
+    return LABELS[int(np.argmax(p))]
+
+
+def test_fuse_still_wearer_is_never_walking():
+    from app.ml.har import HeuristicHAR, fuse
+    x = _win("still")
+    out = fuse(_p(walking=0.6, standing=0.3), HeuristicHAR().predict(x), x, calibrated=False)
+    assert _top(out) == "standing"
+
+
+def test_fuse_stairs_need_a_strong_vote():
+    from app.ml.har import HeuristicHAR, fuse
+    x = _win("walk")
+    assert _top(fuse(_p(upstairs=0.5, walking=0.4), HeuristicHAR().predict(x), x, calibrated=False)) == "walking"
+    assert _top(fuse(_p(upstairs=0.9, walking=0.05), HeuristicHAR().predict(x), x, calibrated=False)) == "upstairs"
+
+
+def test_fuse_running_from_signal_energy():
+    from app.ml.har import HeuristicHAR, fuse
+    x = _win("run")
+    assert _top(fuse(_p(walking=0.7, downstairs=0.2), HeuristicHAR().predict(x), x, calibrated=False)) == "running"
+
+
+def test_fuse_posture_from_gravity_when_model_merged_still_postures():
+    from app.ml.har import HeuristicHAR, fuse
+    from app.ml.imu_signal import LABELS
+    x = _win("still")
+    x[1], x[2] = 0.0, 1.0  # phone horizontal: thigh raised
+    x[6] = 1.0
+    p = _p(standing=0.9)
+    p[LABELS.index("sitting")] = p[LABELS.index("lying")] = 0.0
+    assert _top(fuse(p, HeuristicHAR().predict(x), x, calibrated=False)) in ("sitting", "lying")

@@ -13,7 +13,9 @@ cross-subject: people the model never saw).
 Accuracy gate: the model is registered as a new version in backend/models/actions/<task>/ only if its
 held-out accuracy reaches --min-accuracy (default 0.90). It is made live only with --activate. Below the
 gate nothing is registered; the report says which classes hold it back. --prune-below F drops classes
-whose held-out F1 is under F and retrains (up to --prune-rounds times), trading classes for accuracy.
+whose validation F1 is under F and retrains (up to --prune-rounds times), trading classes for accuracy.
+--keep protects classes that matter (fighting, falling, ...) from pruning, and --merge folds look-alike
+classes into a coarser one (e.g. knife_threat and gun_threat into armed_threat) instead of dropping them.
 
 Gentle on the machine (the research PC has crashed under sustained load): moderate batch size, an
 optional --pause-ms between batches, a checkpoint after every epoch (--resume picks it up), and
@@ -49,7 +51,20 @@ DEFAULT_CACHE = ROOT / "data" / "skeleton_cache"
 DEFAULT_OUT = ROOT / "data" / "action_training"
 
 
+def save_atomic(obj, path: Path) -> None:
+    """Write to a temp file and rename, so a crash or power loss mid-write never leaves a corrupt checkpoint."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    tmp.replace(path)
+
+
 # ---------------------------------------------------------------- data
+def _split_synthetic(groups: np.ndarray, clips: np.ndarray) -> np.ndarray:
+    """Synthetic no-interaction pairs were cached under one shared group; give each its own."""
+    syn = np.char.endswith(groups, ":synthetic")
+    return np.where(syn, np.char.add(np.char.add(groups, ":"), clips), groups)
+
+
 def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np.ndarray]:
     parts = []
     for f in sorted(cache.glob(f"*_{task}.npz")):
@@ -59,7 +74,8 @@ def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np
         with np.load(f) as z:
             n = len(z["label"])
             parts.append({"X": z["X"], "label": z["label"].astype(str), "split": z["split"].astype(str),
-                          "group": z["group"].astype(str), "source": np.full(n, src)})
+                          "group": _split_synthetic(z["group"].astype(str), z["clip"].astype(str)),
+                          "source": np.full(n, src)})
         log.info("loaded %-8s %7d windows", src, n)
     if not parts:
         raise SystemExit(f"no {task} caches in {cache}; run training.actions.build_cache first")
@@ -69,22 +85,35 @@ def load_caches(cache: Path, task: str, names: list[str] | None) -> dict[str, np
     return {k: np.concatenate([q[k] for q in parts]) for k in parts[0]}
 
 
-def is_val_group(groups: np.ndarray, frac: float = 0.1) -> np.ndarray:
-    """Deterministic ~frac of the training groups (performers / videos) used for model selection, so the
-    test split is only looked at once, at the end (no early stopping on the test set)."""
+def is_val_group(groups: np.ndarray, frac: float = 0.1, labels: np.ndarray | None = None) -> np.ndarray:
+    """Deterministic validation groups (performers / videos) taken from the training split, so the test split
+    is only looked at once, at the end (no early stopping on the test set).
+
+    Stratified: every class gets ~frac of ITS groups (at least one when it has 2+), so a class whose clips
+    come from few performers still has validation windows. Without this a class could score F1 0 on an
+    empty validation set and be pruned for no reason (seen on NTU: handshake, hug, no_interaction)."""
     import zlib
 
-    uniq = np.unique(groups)
-    pick = {g for g in uniq if zlib.crc32(g.encode()) % 1000 < frac * 1000}
+    def h(g: str) -> int:
+        return zlib.crc32(g.encode())
+
+    if labels is None:
+        pick = {g for g in np.unique(groups) if h(g) % 1000 < frac * 1000}
+    else:
+        pick = set()
+        for c in np.unique(labels):
+            gs = sorted(np.unique(groups[labels == c]), key=h)
+            if len(gs) >= 2:
+                pick.update(gs[:max(1, int(round(len(gs) * frac)))])
     return np.isin(groups, list(pick))
 
 
-def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Generator
-           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Generator,
+           caps: dict[str, int] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Indices of the train, validation and test windows (train capped per class, val/test complete)."""
     keep = np.isin(data["label"], classes)
     in_train = keep & (data["split"] == "train")
-    val_grp = is_val_group(data["group"])
+    val_grp = is_val_group(data["group"], labels=np.where(keep & (data["split"] == "train"), data["label"], ""))
     tr = np.flatnonzero(in_train & ~val_grp)
     va = np.flatnonzero(in_train & val_grp)
     te = np.flatnonzero(keep & (data["split"] == "test"))
@@ -92,7 +121,8 @@ def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Ge
         out = []
         for c in classes:
             idx = tr[data["label"][tr] == c]
-            out.append(rng.choice(idx, max_per_class, replace=False) if len(idx) > max_per_class else idx)
+            cap = (caps or {}).get(c, max_per_class)
+            out.append(rng.choice(idx, cap, replace=False) if len(idx) > cap else idx)
         tr = np.sort(np.concatenate(out))
     return tr, va, te
 
@@ -137,7 +167,8 @@ def predict(model, X: np.ndarray, idx: np.ndarray, dev, num_person: int, bs: int
 # ---------------------------------------------------------------- training
 def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: int) -> tuple[dict, dict]:
     rng = np.random.default_rng(args.seed)
-    tr, va, te = select(data, classes, args.max_per_class, rng)
+    caps = {k: int(v) for k, v in (c.split("=", 1) for c in args.cap.split(",") if "=" in c)}
+    tr, va, te = select(data, classes, args.max_per_class, rng, caps)
     if len(va) < 50:  # tiny datasets: fall back to validating on the test split (reported as such)
         va = te
     lab = {c: i for i, c in enumerate(classes)}
@@ -155,8 +186,13 @@ def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: i
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=args.lr, total_steps=args.epochs * steps_per_epoch)
     ck_last, ck_best = out / f"last_r{round_no}.pt", out / f"best_r{round_no}.pt"
     start, best_acc, stale = 0, -1.0, 0
+    ck = None
     if args.resume and ck_last.exists():
-        ck = torch.load(ck_last, map_location="cpu", weights_only=False)
+        try:
+            ck = torch.load(ck_last, map_location="cpu", weights_only=False)
+        except Exception as e:  # older runs wrote checkpoints non-atomically
+            log.warning("checkpoint %s is unreadable (%s): starting this round from scratch", ck_last, e)
+    if ck is not None:
         if ck["classes"] == classes:
             model.load_state_dict(ck["model"])
             opt.load_state_dict(ck["opt"])
@@ -187,11 +223,11 @@ def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: i
                  total / max(len(tr), 1), acc, time.time() - t0)
         if acc > best_acc:
             best_acc, stale = acc, 0
-            torch.save({"model": model.state_dict(), "classes": classes, "acc": acc, "epoch": epoch}, ck_best)
+            save_atomic({"model": model.state_dict(), "classes": classes, "acc": acc, "epoch": epoch}, ck_best)
         else:
             stale += 1
-        torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
-                    "epoch": epoch, "best_acc": best_acc, "stale": stale, "classes": classes}, ck_last)
+        save_atomic({"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                     "epoch": epoch, "best_acc": best_acc, "stale": stale, "classes": classes}, ck_last)
         if args.patience and stale >= args.patience:
             log.info("no improvement for %d epochs: stopping early", stale)
             break
@@ -217,6 +253,11 @@ def report_md(task: str, m: dict, meta: dict) -> str:
              f"Accuracy by source: {', '.join(f'{s} {a:.3f}' for s, a in m['accuracy_by_source'].items())}", ""]
     if meta.get("dropped"):
         lines += [f"Dropped (F1 below {meta['prune_below']}): {', '.join(meta['dropped'])}", ""]
+    if meta.get("merges"):
+        lines += ["Merged: " + ", ".join(f"{a} -> {b}" for a, b in meta["merges"].items()), ""]
+    for r in meta.get("rounds", []):
+        lines += [f"Round {r['round']} ({r['classes']} classes): validation accuracy {r['validation_accuracy']:.3f}; F1 "
+                  + ", ".join(f"{c} {f:.2f}" for c, f in sorted(r["validation_f1"].items(), key=lambda x: -x[1])), ""]
     if meta.get("skipped"):
         lines += [f"Not trained (too little data): {', '.join(f'{k} ({v})' for k, v in meta['skipped'].items())}", ""]
     lines += ["| class | precision | recall | F1 | test windows | train windows |", "|---|---|---|---|---|---|"]
@@ -266,11 +307,17 @@ def main() -> None:
     ap.add_argument("--patience", type=int, default=12, help="stop after this many epochs without improvement")
     ap.add_argument("--pause-ms", type=float, default=0.0, help="sleep between batches (keeps GPU temps down)")
     ap.add_argument("--max-per-class", type=int, default=8000)
+    ap.add_argument("--cap", default="", help="per-class train caps overriding --max-per-class, e.g. 'other=24000' "
+                                              "(a big catch-all class keeps the model from over-predicting the rest)")
     ap.add_argument("--min-train", type=int, default=100, help="classes with fewer train windows are skipped")
     ap.add_argument("--min-test", type=int, default=20, help="classes with fewer test windows are skipped")
     ap.add_argument("--min-accuracy", type=float, default=0.90)
     ap.add_argument("--prune-below", type=float, default=0.0, help="drop classes with held-out F1 below this, retrain")
     ap.add_argument("--prune-rounds", type=int, default=2)
+    ap.add_argument("--merge", default="", help="coarser classes: 'pushing=fighting,knife_threat=armed_threat,...' "
+                                                "(targets must be taxonomy labels)")
+    ap.add_argument("--keep", default="", help="classes pruning may never drop (if they are weak the run fails the "
+                                               "gate honestly instead of hiding them)")
     ap.add_argument("--activate", action="store_true", help="make the model live if it passes the gate")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=0)
@@ -282,6 +329,16 @@ def main() -> None:
     dev = torch_device(args.device)
     log.info("device: %s", device_name(dev))
     data = load_caches(args.cache, args.task, [s for s in args.sources.split(",") if s])
+    merges = dict(m.split("=", 1) for m in args.merge.split(",") if "=" in m)
+    if merges:
+        from app.ml.learning.taxonomy import labels as tax_labels
+
+        bad = [t for t in merges.values() if t not in tax_labels(args.task)]
+        if bad:
+            raise SystemExit(f"--merge targets not in the {args.task} taxonomy: {bad}")
+        data["label"] = np.array([merges.get(l, l) for l in data["label"]])
+        log.info("merged classes: %s", merges)
+    keep = {k for k in args.keep.split(",") if k}
     tr_counts = Counter(data["label"][data["split"] == "train"])
     te_counts = Counter(data["label"][data["split"] == "test"])
     classes = sorted(c for c in tr_counts if tr_counts[c] >= args.min_train and te_counts[c] >= args.min_test)
@@ -293,6 +350,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     dropped: list[str] = []
+    rounds: list[dict] = []
     for rnd in range(args.prune_rounds + 1):
         try:
             m, weights = train_once(data, classes, args, out, dev, rnd)
@@ -303,7 +361,10 @@ def main() -> None:
             dev = torch.device("cpu")
             m, weights = train_once(data, classes, args, out, dev, rnd)
         log.info("round %d: validation accuracy %.4f", rnd, m["validation"]["accuracy"])
-        weak = [c for c, f in m["validation"]["per_class"].items() if f < args.prune_below]  # decided on validation
+        rounds.append({"round": rnd, "classes": len(classes), "validation_accuracy": m["validation"]["accuracy"],
+                       "validation_f1": m["validation"]["per_class"]})
+        weak = [c for c, f in m["validation"]["per_class"].items()
+                if f < args.prune_below and c not in keep]  # decided on validation
         if m["validation"]["accuracy"] >= args.min_accuracy or not weak or rnd == args.prune_rounds or len(classes) - len(weak) < 2:
             break
         log.info("dropping weak classes %s and retraining", weak)
@@ -314,7 +375,8 @@ def main() -> None:
     meta = {"task": args.task, "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "sources": sorted(set(data["source"].tolist())), "device": device_name(dev), "width": args.width,
             "min_accuracy": args.min_accuracy, "passed": passed, "classes": classes, "dropped": dropped,
-            "prune_below": args.prune_below, "skipped": skipped}
+            "prune_below": args.prune_below, "skipped": skipped, "merges": merges, "keep": sorted(keep),
+            "rounds": rounds}
     (out / "report.md").write_text(report_md(args.task, m, meta))
     (out / "metrics.json").write_text(json.dumps({**meta, "metrics": m}, indent=2))
     if passed:
