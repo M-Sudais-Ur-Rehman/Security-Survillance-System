@@ -22,7 +22,7 @@ from collections import defaultdict, deque
 import numpy as np
 
 from ...config import settings
-from ..actions import POSTURES, ActionRecognizer
+from ..actions import POSTURES, ActionRecognizer, full_body
 from ..interaction import InteractionDetector
 from ..types import DetectedEvent, Detection
 from .registry import get_registry
@@ -155,7 +155,7 @@ class LearnedActionRecognizer:
             self.stable.state.clear()
             self.version = version
         if clf is not None:
-            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2]
+            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2 and full_body(d.keypoints)]
             if ready:
                 windows = [self.window(d.track_id) for d in ready]
                 probs = clf.predict_proba(windows)
@@ -238,7 +238,11 @@ class LearnedInteractionDetector:
         events = [e for e in rule_events if e.type == "approach"]
         pairs, windows = [], []
         for i, a in enumerate(dets):
+            if not full_body(a.keypoints):
+                continue
             for b in dets[i + 1:]:
+                if not full_body(b.keypoints):
+                    continue  # the pair model was trained on whole bodies; a head-and-shoulders pair is a guess
                 scale = max((a.height + b.height) / 2, 1.0)
                 if math.dist(a.center, b.center) / scale > PAIR_MAX_DIST:
                     continue

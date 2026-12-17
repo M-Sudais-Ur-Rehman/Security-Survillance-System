@@ -261,3 +261,19 @@ def test_returning_person_gets_the_same_number_back():
         r.observe(1, "cam1", [d], None, 1102 + i * 0.2)
     assert d.global_id == "G1"
     assert [g.gid for g in r.ids.values()] == [1]
+
+
+def test_face_only_detection_on_a_body_is_the_same_person():
+    """Close to the phone the face detector and YOLO both report one person: it must stay one number."""
+    r = new_reid()
+    alice = person()
+    gids = set()
+    for i in range(6):
+        body = Detection(track_id=1, bbox=(100, 50, 300, 300), conf=0.9, source="body")
+        face = Detection(track_id=1_000_001, bbox=(150, 40, 250, 150), conf=0.9, source="face")
+        face.face_embedding = noisy(alice)
+        r.observe(1, "cam1", [body, face], None, 3000 + i * 0.2)
+        gids.add(body.global_id)
+        assert face.global_id is None
+    assert gids - {None} == {"G1"}
+    assert len(r.ids) == 1

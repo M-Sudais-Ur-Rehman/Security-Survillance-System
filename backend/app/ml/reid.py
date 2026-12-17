@@ -58,6 +58,26 @@ MAX_SIGHTINGS = 100
 MAX_IDENTITIES = 20000
 
 
+def _overlap(inner, outer) -> float:
+    """Share of box `inner` that lies inside box `outer`."""
+    x1, y1 = max(inner[0], outer[0]), max(inner[1], outer[1])
+    x2, y2 = min(inner[2], outer[2]), min(inner[3], outer[3])
+    area = max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]))
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area
+
+
+def _whole_body(d: Detection) -> bool:
+    """The body re-ID network compares 256x128 full-body pictures (clothes top to bottom). A head-and-shoulders
+    crop gives it nothing to compare and produced short-lived extra numbers; such people wait for their face."""
+    x1, y1, x2, y2 = d.bbox
+    if (y2 - y1) < 1.6 * max(x2 - x1, 1.0):
+        return False
+    if d.keypoints is None:
+        return True
+    from .actions import full_body
+    return full_body(d.keypoints)
+
+
 def _norm(v: np.ndarray) -> np.ndarray:
     return v / (np.linalg.norm(v) + 1e-9)
 
@@ -280,6 +300,7 @@ class GlobalReID:
         now = now or time.time()
         events: list[DetectedEvent] = []
         body_crops: list[tuple[Detection, np.ndarray]] = []
+        dets = self._fold_faces_into_bodies(dets)
         with self.lock:
             for d in dets:
                 key = (device_id, d.track_id)
@@ -290,7 +311,7 @@ class GlobalReID:
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
                 if (self.body.session is not None and img is not None and d.source == "body" and d.conf >= 0.5
-                        and d.height >= 96 and (t.gid is None or len(t.bodies) < MAX_TRACK_OBS)):
+                        and d.height >= 96 and _whole_body(d) and (t.gid is None or len(t.bodies) < MAX_TRACK_OBS)):
                     x1, y1, x2, y2 = map(int, d.bbox)
                     crop = img[max(0, y1):y2, max(0, x1):x2]
                     if crop.size:
@@ -334,6 +355,29 @@ class GlobalReID:
             except Exception:
                 log.exception("could not write %s", path)
         return events
+
+    @staticmethod
+    def _fold_faces_into_bodies(dets: list[Detection]) -> list[Detection]:
+        """A face-only detection that overlaps a body box is that person's own face, not a second person.
+
+        Close to a phone, the face detector and YOLO sometimes both report the same person (face-only track +
+        head-and-shoulders body track). Counted as two people "seen together", they got two numbers that could
+        never be merged (live test 2026-12-17: G1 and G11 for one person). The face's embedding goes to the
+        body track instead, and the face-only detection is left out of numbering."""
+        bodies = [d for d in dets if d.source != "face"]
+        out = []
+        for d in dets:
+            if d.source == "face" and bodies:
+                fb = d.face_bbox or d.bbox
+                owner = max(bodies, key=lambda b: _overlap(fb, b.bbox))
+                if _overlap(fb, owner.bbox) >= 0.3:
+                    if getattr(owner, "face_embedding", None) is None and d.face_embedding is not None:
+                        owner.face_embedding = d.face_embedding
+                    if owner.person_id is None and d.person_id is not None:
+                        owner.person_id, owner.person_name = d.person_id, d.person_name
+                    continue
+            out.append(d)
+        return out
 
     def _busy(self, key, device_id: int, now: float) -> set[int]:
         """Ids bound to another live track on the same camera: they cannot be this person."""

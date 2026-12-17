@@ -28,15 +28,25 @@ def _iou(a, b) -> float:
     return inter / ua if ua > 0 else 0.0
 
 
+def _inside(face_box, body_box) -> float:
+    """Share of the face box that lies inside the body box."""
+    x1, y1 = max(face_box[0], body_box[0]), max(face_box[1], body_box[1])
+    x2, y2 = min(face_box[2], body_box[2]), min(face_box[3], body_box[3])
+    area = max(1e-6, (face_box[2] - face_box[0]) * (face_box[3] - face_box[1]))
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area
+
+
 def face_in_body(face: FaceObs, d: Detection) -> bool:
     cx, cy = face.center
     x1, y1, x2, y2 = d.bbox
-    if not (x1 <= cx <= x2 and y1 <= cy <= y2):
-        return False
     h = y2 - y1
     fh = face.bbox[3] - face.bbox[1]
+    if not (x1 <= cx <= x2 and y1 <= cy <= y2):
+        # close to the camera YOLO's box often clips the top of the head: the face centre can sit on or just
+        # above the box edge. Most of the face inside a head-and-shoulders box still means it is this person's.
+        return _inside(face.bbox, d.bbox) >= 0.5 and h < 3.5 * fh
     # the face must be in the upper part of the body box, unless the box is just head+shoulders
-    return (cy - y1) <= 0.45 * h or h < 2.5 * fh
+    return (cy - y1) <= 0.45 * h or h < 3.5 * fh
 
 
 class FaceStage:

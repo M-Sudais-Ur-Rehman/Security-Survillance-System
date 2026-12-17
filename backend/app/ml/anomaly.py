@@ -10,6 +10,7 @@ import math
 import time
 from collections import deque
 
+from .actions import full_body
 from .types import DetectedEvent, Detection
 
 LOITER_SECONDS = 30.0
@@ -27,6 +28,7 @@ class AnomalyDetector:
         self.prev_action: dict[int, str] = {}
         self.motion: dict[int, deque] = {}  # track -> (t, cx, cy, w, h) for the lost-after-drop check
         self.reported_lost: set[int] = set()
+        self.full_seen: dict[int, float] = {}  # track -> last time its hips and a knee were visible
         self.lost_upright: list[tuple[float, tuple[float, float], float]] = []  # (t, centre, height) of vanished upright people
 
     def _lost_after_drop(self, tid: int, now: float, size: tuple[int, int] | None) -> DetectedEvent | None:
@@ -34,6 +36,8 @@ class AnomalyDetector:
         if not hist or len(hist) < 2 or now - hist[-1][0] > 1.0:
             return None
         t1, cx, cy, w, h = hist[-1]
+        if t1 - self.full_seen.get(tid, -1e9) > 1.0:
+            return None  # only a head and shoulders were in view: leaving the frame says nothing about a fall
         if size is not None:  # left through the frame edge = walked out, not a fall
             W, H = size
             if cx - w / 2 < 0.02 * W or cx + w / 2 > 0.98 * W or cy + h / 2 > 0.98 * H:
@@ -68,6 +72,8 @@ class AnomalyDetector:
                     self.lost_upright.remove(near[0])
                     events.append(DetectedEvent("anomaly", "fall", 0.7, d.track_id, d.person_id,
                                                 {"reason": "reappeared_lying"}))
+            if (d.keypoints is None and d.source == "body") or full_body(d.keypoints):  # box-only: no evidence against
+                self.full_seen[d.track_id] = now
             m = self.motion.setdefault(d.track_id, deque())
             m.append((now, *d.center, d.bbox[2] - d.bbox[0], d.height))
             while m and now - m[0][0] > DROP_WINDOW + 0.5:
@@ -93,5 +99,6 @@ class AnomalyDetector:
             self.prev_action.pop(tid, None)
         for tid in [t for t, m in self.motion.items() if t not in live and (not m or now - m[-1][0] > 10)]:
             self.motion.pop(tid, None)
+            self.full_seen.pop(tid, None)
             self.reported_lost.discard(tid)
         return events

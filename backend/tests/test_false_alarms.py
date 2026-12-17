@@ -294,3 +294,21 @@ def test_standing_with_feet_still_stays_standing():
         d = Detection(1, (150, 100, 250, 400), 0.9, k)
         rec([d], 1000 + i / 5)
     assert d.action == "standing"
+
+
+def test_head_and_shoulders_view_is_never_lying_or_falling():
+    """2026-12-17 live test: a close-up phone view (no hips/knees) produced 35 lying/fall events in 5 minutes."""
+    from app.ml.anomaly import AnomalyDetector
+    rec, an = ActionRecognizer(), AnomalyDetector()
+    labels, events = [], []
+    for i in range(30):
+        k = _body(200, 100, 200)
+        k[11:17, 2] = 0.0  # hips, knees, ankles out of frame
+        k[5, 0], k[6, 0] = 120 + (i % 3) * 10, 280  # wide shoulders, drifting
+        d = Detection(1, (100, 100, 300, 260 + (i % 4) * 5), 0.9, k)
+        rec([d], 1000 + i / 5)
+        labels.append(d.action)
+        events += an([d], 1000 + i / 5, (640, 480))
+    events += an([], 1000 + 31 / 5, (640, 480))
+    assert not {"lying", "falling", "sitting"} & set(labels), labels
+    assert not [e for e in events if e.type == "fall"]

@@ -42,6 +42,17 @@ def _from_vertical(v) -> float:
     return abs(math.degrees(math.atan2(abs(float(v[0])), abs(float(v[1])) + 1e-6)))
 
 
+def full_body(kp) -> bool:
+    """Hips and at least one knee visible: enough of the body to judge posture (lying, sitting, falling).
+    Close-up phone video often shows only head and shoulders; from that, every model and rule guesses
+    "lying" or "falling" (2026-12-17 live test: 43 of 81 events were such guesses)."""
+    if kp is None:
+        return False
+    hips = _pt(kp, L_HIP) is not None or _pt(kp, R_HIP) is not None
+    knees = _pt(kp, L_KNEE) is not None or _pt(kp, R_KNEE) is not None
+    return hips and knees
+
+
 def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
     """Per visible leg: (thigh angle from vertical, thigh length in px, knee angle or None).
     Knee angle 180 = straight leg, 90 = bent at a right angle (sitting on a chair)."""
@@ -185,6 +196,14 @@ class ActionRecognizer:
             torso_angle = abs(math.degrees(math.atan2(abs(v[0]), abs(v[1]) + 1e-6)))
 
         hist = self.history[d.track_id]
+        self.posture_sure[d.track_id] = False
+        if not full_body(kp):
+            # upper body only: no posture can be judged. Arm actions still can.
+            if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
+                return "hands_up"
+            if self.punching(d.track_id):
+                return "punching"
+            return "unknown"
         # Falling: hip dropped by > 0.4 body heights within ~1s and body now wide/horizontal
         # The drop is measured relative to the bottom of the box (the feet): someone walking towards a high
         # CCTV camera moves down the image as a whole, which is not a fall; in a fall the hips sink to the
