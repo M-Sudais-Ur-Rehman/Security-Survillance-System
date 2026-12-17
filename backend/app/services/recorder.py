@@ -24,6 +24,53 @@ except ImportError:
     imageio_ffmpeg = None
 
 
+THUMB_W = 320
+
+
+def thumb_path(video: Path) -> Path:
+    return Path(video).with_suffix(".jpg")
+
+
+def save_thumb(img: np.ndarray, path: Path) -> bool:
+    """Small JPEG poster for the recordings list (the list must never load the videos themselves)."""
+    try:
+        h, w = img.shape[:2]
+        if w > THUMB_W:
+            img = cv2.resize(img, (THUMB_W, max(1, int(h * THUMB_W / w))), interpolation=cv2.INTER_AREA)
+        return bool(cv2.imwrite(str(path), img, [cv2.IMWRITE_JPEG_QUALITY, 75]))
+    except Exception:  # noqa: BLE001 - a missing poster must never stop a recording
+        log.exception("thumbnail %s failed", path)
+        return False
+
+
+_thumb_gate = threading.Semaphore(2)  # at most 2 old clips decoded at once for posters
+
+
+def ensure_thumb(video: Path) -> Path | None:
+    """Poster for a clip; made once from the clip (about 0.5 s in) for recordings older than posters."""
+    out = thumb_path(video)
+    if out.exists():
+        return out
+    if not Path(video).exists():
+        return None
+    with _thumb_gate:
+        if out.exists():
+            return out
+        cap = cv2.VideoCapture(str(video))
+        try:
+            img = None
+            for _ in range(8):  # ~0.5 s in at the recording rate; keep the first good frame
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                img = frame
+        finally:
+            cap.release()
+        if img is None or not save_thumb(img, out):
+            return None
+    return out
+
+
 class _Writer:
     """Opened lazily on the first frame so the video size matches the camera.
 
@@ -41,13 +88,17 @@ class _Writer:
         self.frames = 0
         self.t0: float | None = None
         self.last_img: np.ndarray | None = None
+        self.thumb_saved = False
 
     def _open(self, size: tuple[int, int]) -> None:
         self.size = size
         path, fps = self.path, self.fps
         if imageio_ffmpeg:
             self.gen = imageio_ffmpeg.write_frames(str(path), size, fps=fps, codec="libx264",
-                                                  pix_fmt_out="yuv420p", macro_block_size=2, quality=6)
+                                                  pix_fmt_out="yuv420p", macro_block_size=2, quality=6,
+                                                  # index at the front: the browser can start playing and
+                                                  # seeking without first reading the end of the file
+                                                  output_params=["-movflags", "+faststart"])
             self.gen.send(None)
             self.cv = None
         else:  # fallback (may not play in browsers)
@@ -76,6 +127,9 @@ class _Writer:
             img = cv2.resize(img, self.size)
         self._emit(img)
         self.last_img = img
+        if not self.thumb_saved and self.frames >= max(1, int(self.fps * 0.5)):
+            self.thumb_saved = True
+            save_thumb(img, thumb_path(self.path))
 
     def _emit(self, img: np.ndarray) -> None:
         if self.gen:
