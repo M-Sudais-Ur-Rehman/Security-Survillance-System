@@ -85,6 +85,15 @@ class Settings(BaseSettings):
     stgcn_epochs: int = 80
     action_hold_frames: int = 2  # a new action label must win this many frames in a row before it is shown
     action_event_min_conf: float = 0.5  # learned-model action events below this probability are not raised
+    # per-label overrides: classes the model over-predicts from everyday movement need more confidence
+    action_event_min_conf_by_label: str = "medical_distress=0.75,hands_up=0.75"
+
+    def event_min_conf(self, label: str) -> float:
+        for item in self.action_event_min_conf_by_label.split(","):
+            k, _, v = item.partition("=")
+            if k.strip() == label and v.strip():
+                return float(v)
+        return self.action_event_min_conf
     action_auto_retrain_after: int = 25  # retrain after this many new human-labelled samples (0 = off)
     action_retrain_hours: float = 0.0  # also retrain on a timer if there is new data (0 = off)
     action_min_improvement: float = 0.01  # holdout macro-F1 gain a new model needs to be promoted

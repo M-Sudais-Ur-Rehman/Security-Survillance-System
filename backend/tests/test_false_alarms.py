@@ -266,3 +266,31 @@ def test_clear_geometry_overrides_learned_posture_and_neck_punch():
         k[9, :2] = k[10, :2] = (195, 145)
         rec([Detection(2, (150, 100, 250, 300), 0.9, k)], 1001 + i / 10)
     assert r._geometry_wins(2, "standing", "punching")
+
+
+def test_walking_towards_the_camera_is_walking():
+    """2026-12-17 review: only standing/sitting/falling were shown; walking straight at a phone camera barely
+    moves the box centre, so it read as standing. Alternating ankles and a growing box both mean walking."""
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(20):
+        h = 200 + i * 2  # slowly getting closer
+        k = _body(200, 100, h)
+        swing = 12 if (i // 2) % 2 else -12
+        k[15, 1] += swing; k[16, 1] -= swing
+        k[15, 0], k[16, 0] = 190, 210
+        d = Detection(1, (150, 100, 250, 100 + h), 0.9, k)
+        rec([d], 1000 + i / 5)
+        labels.append(d.action)
+    assert labels[-1] == "walking", labels
+
+
+def test_standing_with_feet_still_stays_standing():
+    rec = ActionRecognizer()
+    rng = np.random.default_rng(0)
+    for i in range(20):
+        k = _body(200, 100, 300)
+        k[:, :2] += rng.normal(0, 1.0, (17, 2))
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 5)
+    assert d.action == "standing"

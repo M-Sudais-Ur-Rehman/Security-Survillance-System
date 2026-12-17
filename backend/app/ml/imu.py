@@ -44,6 +44,16 @@ class ImuSnapshot:
     model: str
 
 
+def split_still(p: np.ndarray, posture: str) -> np.ndarray:
+    """A still-merged model puts all still probability on "standing": hand it to the calibrated posture."""
+    p = p.copy()
+    still = sum(float(p[LABELS.index(k)]) for k in ("standing", "sitting", "lying"))
+    for k in ("standing", "sitting", "lying"):
+        p[LABELS.index(k)] = 0.0
+    p[LABELS.index(posture if posture in ("standing", "sitting", "lying") else "standing")] = still
+    return p
+
+
 class WearableAnalyzer:
     def __init__(self, model=None, role: str = "both") -> None:
         self.model = model  # shared OnnxHAR or None

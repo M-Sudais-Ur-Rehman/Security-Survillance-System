@@ -58,7 +58,7 @@ def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
 
 class ActionRecognizer:
     def __init__(self) -> None:
-        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom, neck, torso_len)]
+        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom, neck, torso_len, ankle_sep)]
         self.history: dict[int, deque] = defaultdict(lambda: deque(maxlen=64))
         self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
 
@@ -73,7 +73,30 @@ class ActionRecognizer:
         if dt <= 0:
             return 0.0
         dist = math.hypot(h[-1][1] - old[1], h[-1][2] - old[2])
-        return dist / max(h[-1][3], 1.0) / dt
+        across = dist / max(h[-1][3], 1.0) / dt
+        # walking towards or away from the camera barely moves the box centre, but the box grows or shrinks
+        depth = abs(math.log(max(h[-1][3], 1.0) / max(old[3], 1.0))) / dt
+        return max(across, depth * 0.8)
+
+    def stepping(self, tid: int, window: float = 1.5) -> bool:
+        """Legs alternating (left and right ankle swap places), the sign of walking even when the person
+        stays in the same spot of the picture (walking towards the camera, on the spot, a treadmill)."""
+        h = self.history[tid]
+        if not h:
+            return False
+        now = h[-1][0]
+        seps = [s[9] for s in h if now - s[0] <= window and s[9] is not None]
+        if len(seps) < 4:
+            return False
+        for axis in (0, 1):
+            v = [x[axis] for x in seps]
+            if max(v) - min(v) < 0.08:
+                continue
+            centre = (max(v) + min(v)) / 2
+            signs = [x > centre for x in v]
+            if sum(1 for a, b in zip(signs, signs[1:]) if a != b) >= 2:
+                return True
+        return False
 
     def wrist_speed(self, tid: int, back: int = 0) -> float:
         """Fastest wrist speed relative to the body centre (body-heights/s) between samples -2-back and -1-back.
@@ -134,9 +157,11 @@ class ActionRecognizer:
             ls, rs = _pt(kp, L_SHOULDER), _pt(kp, R_SHOULDER)
             neck = (ls + rs) / 2 if ls is not None and rs is not None else None
             torso = float(np.linalg.norm(neck - hip)) if neck is not None and hip is not None else None
+            la, ra = _pt(kp, L_ANKLE), _pt(kp, R_ANKLE)
+            sep = None if la is None or ra is None else ((la - ra) / max(d.height, 1.0)).tolist()
             cx, cy = d.center
             self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists,
-                                             float(d.bbox[3]), neck, torso))
+                                             float(d.bbox[3]), neck, torso, sep))
             d.action = self.classify(d)
         # forget old tracks
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
@@ -196,7 +221,7 @@ class ActionRecognizer:
             return "sitting"
         if spd > 1.2:
             return "running"
-        if spd > 0.25:
+        if spd > 0.25 or self.stepping(d.track_id):
             return "walking"
         self.posture_sure[d.track_id] = sure
         return "standing"
