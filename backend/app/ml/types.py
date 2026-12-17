@@ -29,6 +29,7 @@ class Detection:
     wearer_name: str | None = None
     rule_action: str | None = None   # what the geometry rules said (diagnostics; the shown label is `action`)
     model_action: str | None = None  # what the learned model said before the geometry check
+    blurred: bool = False            # this frame's crop is much blurrier than usual for the track (blur_gate.py)
 
     @property
     def center(self) -> tuple[float, float]:

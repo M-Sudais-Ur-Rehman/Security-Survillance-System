@@ -98,7 +98,7 @@ class TrackBuffer:
 
     def add(self, dets: list[Detection], now: float) -> None:
         for d in dets:
-            if d.keypoints is None:
+            if d.keypoints is None or d.blurred:  # blurred frames would teach the window guessed joints
                 continue
             b = self.buf[d.track_id]
             b.append((now, np.asarray(d.keypoints, dtype=np.float32).copy(), np.asarray(d.bbox, dtype=np.float32)))
@@ -155,7 +155,8 @@ class LearnedActionRecognizer:
             self.stable.state.clear()
             self.version = version
         if clf is not None:
-            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2 and full_body(d.keypoints)]
+            ready = [d for d in dets if self.tracks.frames(d.track_id) >= 2 and full_body(d.keypoints)
+                     and not d.blurred]
             if ready:
                 windows = [self.window(d.track_id) for d in ready]
                 probs = clf.predict_proba(windows)

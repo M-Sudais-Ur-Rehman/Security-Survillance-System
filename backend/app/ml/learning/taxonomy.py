@@ -81,7 +81,7 @@ INTERACTIONS: dict[str, tuple[str, str, str | None]] = {
 
 # actions that are not stored as events at all (everything else is logged and searchable; only labels
 # with a severity above raise an alert by default)
-QUIET_ACTIONS = frozenset({"standing", "walking", "unknown", "other"})
+QUIET_ACTIONS = frozenset({"standing", "walking", "kneeling", "unknown", "other"})
 
 # the old 9 + 6 label defaults (kept so existing datasets/models stay valid)
 LEGACY_ACTIONS = ["standing", "walking", "running", "sitting", "lying", "falling", "hands_up", "punching", "kicking"]

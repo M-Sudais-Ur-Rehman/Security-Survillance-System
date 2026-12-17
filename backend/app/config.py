@@ -49,6 +49,8 @@ class Settings(BaseSettings):
 
     # Cross-camera re-identification (app/ml/reid.py)
     keypoint_filter: bool = True      # One Euro smoothing + short gap filling of pose keypoints per track
+    blur_gate: bool = True            # ignore a person's motion-blurred frames for action decisions
+    blur_ratio: float = 0.35          # blurred = crop sharpness below this share of the track's usual sharpness
     auth_disabled: bool = False       # true = no login page (closed test network only: everyone is admin)
     debug_dump_dir: str = ""          # diagnostics: dump per-frame detections + some JPEGs here (empty = off)
     debug_dump_seconds: float = 180.0

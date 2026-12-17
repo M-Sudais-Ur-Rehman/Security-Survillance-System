@@ -26,7 +26,9 @@ def _mid(a, b):
 
 PUNCH_WRIST_SPEED = 3.0  # body-heights/s
 PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso lengths from the neck
-POSTURES = frozenset({"standing", "sitting", "lying"})
+POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
+RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
+FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
 
 def _angle(a, b) -> float:
@@ -69,25 +71,43 @@ def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
 
 class ActionRecognizer:
     def __init__(self) -> None:
-        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom, neck, torso_len, ankle_sep)]
+        # track_id -> deque[(t, cx, cy, box_h, hip_y, wrists, box_bottom, neck, torso_len, ankle_sep, hip_xy)]
         self.history: dict[int, deque] = defaultdict(lambda: deque(maxlen=64))
+        self.last: dict[int, str] = {}  # track_id -> last action decided from a sharp frame
+        self.frame_size: tuple[int, int] | None = None  # (w, h), set by the pipeline each frame
         self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
 
     def speed(self, tid: int, window: float = 1.0) -> float:
-        """Centre speed in body-heights per second (scale-invariant)."""
+        """Body speed in body-heights per second (scale-invariant): the larger of the two parts below."""
+        across, depth = self.speed_parts(tid, window)
+        return max(across, depth * 0.8)
+
+    def speed_parts(self, tid: int, window: float = 1.0) -> tuple[float, float]:
+        """(across the picture, towards/away from the camera), both in body-heights per second.
+
+        Across follows the hips when both samples show them: arms waving or legs crossing move the box centre
+        but not the hips (2026-12-17: a person sitting on the floor and gesturing was called "walking").
+        Towards/away follows the torso length when both samples show it, else the box height: someone walking
+        towards the camera barely moves across the picture, but grows."""
         h = self.history[tid]
         if len(h) < 2:
-            return 0.0
+            return 0.0, 0.0
         now = h[-1][0]
         old = next((s for s in h if now - s[0] <= window), h[0])
-        dt = now - old[0]
+        cur = h[-1]
+        dt = cur[0] - old[0]
         if dt <= 0:
-            return 0.0
-        dist = math.hypot(h[-1][1] - old[1], h[-1][2] - old[2])
-        across = dist / max(h[-1][3], 1.0) / dt
-        # walking towards or away from the camera barely moves the box centre, but the box grows or shrinks
-        depth = abs(math.log(max(h[-1][3], 1.0) / max(old[3], 1.0))) / dt
-        return max(across, depth * 0.8)
+            return 0.0, 0.0
+        if cur[10] is not None and old[10] is not None:
+            dist = math.hypot(cur[10][0] - old[10][0], cur[10][1] - old[10][1])
+        else:
+            dist = math.hypot(cur[1] - old[1], cur[2] - old[2])
+        across = dist / max(cur[3], 1.0) / dt
+        if cur[8] and old[8]:
+            depth = abs(math.log(max(cur[8], 1.0) / max(old[8], 1.0))) / dt
+        else:
+            depth = abs(math.log(max(cur[3], 1.0) / max(old[3], 1.0))) / dt
+        return across, depth
 
     def stepping(self, tid: int, window: float = 1.5) -> bool:
         """Legs alternating (left and right ankle swap places), the sign of walking even when the person
@@ -171,13 +191,21 @@ class ActionRecognizer:
             la, ra = _pt(kp, L_ANKLE), _pt(kp, R_ANKLE)
             sep = None if la is None or ra is None else ((la - ra) / max(d.height, 1.0)).tolist()
             cx, cy = d.center
+            if d.blurred:
+                # motion-blurred crop: its keypoints are guesses. Keep the last sharp decision and leave the
+                # history alone, so a blurred frame can never start a fall or a run by itself.
+                d.action = self.last.get(d.track_id, "unknown")
+                continue
             self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists,
-                                             float(d.bbox[3]), neck, torso, sep))
+                                             float(d.bbox[3]), neck, torso, sep,
+                                             None if hip is None else (float(hip[0]), float(hip[1]))))
             d.action = self.classify(d)
+            self.last[d.track_id] = d.action
         # forget old tracks
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
             del self.history[tid]
             self.posture_sure.pop(tid, None)
+            self.last.pop(tid, None)
 
     def classify(self, d: Detection) -> str:
         kp = d.keypoints
@@ -233,17 +261,58 @@ class ActionRecognizer:
             return "hands_up"
         if self.punching(d.track_id):
             return "punching"
-        spd = self.speed(d.track_id)
+        across, depth = self.speed_parts(d.track_id)
+        spd = max(across, depth * 0.8)
+        # a box cut off by the bottom edge of the picture says nothing about where the floor is
+        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.98
+        if not cut and self._kneeling(kp, d.bbox, torso_angle):
+            self.posture_sure[d.track_id] = True
+            return "kneeling"
+        floor = not cut and self._on_floor(hip, d.bbox, torso_angle)
         sitting, sure = self._sitting(kp, sh, hip, ank, torso_angle)
-        if sitting and spd <= 0.5:  # people do not travel across the room while seated
-            self.posture_sure[d.track_id] = sure
+        if floor or (sitting and spd <= 0.5):  # people do not travel across the room while seated
+            self.posture_sure[d.track_id] = sure or floor
             return "sitting"
-        if spd > 1.2:
+        stepping = self.stepping(d.track_id)
+        # running needs the hips to cross the picture fast, or the body to grow/shrink fast while the legs
+        # alternate. A close or handheld shot changes size quickly without anyone running.
+        if across > RUN_SPEED or (depth * 0.8 > RUN_SPEED and stepping):
             return "running"
-        if spd > 0.25 or self.stepping(d.track_id):
+        if spd > 0.25 or stepping:
             return "walking"
         self.posture_sure[d.track_id] = sure
         return "standing"
+
+    @staticmethod
+    def _on_floor(hip, bbox, torso_angle) -> bool:
+        """Sitting on the floor: upright torso with the hips almost at the bottom of the box. A standing person's
+        hips are about half-way up, and someone sitting on a chair still has their lower legs below the hips."""
+        if hip is None or torso_angle is None or torso_angle > 40:
+            return False
+        h = bbox[3] - bbox[1]
+        return h > 0 and (bbox[3] - hip[1]) / h < FLOOR_HIP
+
+    @staticmethod
+    def _kneeling(kp, bbox, torso_angle) -> bool:
+        """Upright torso and thighs with the knees on the floor: the knees are at the bottom of the box and the
+        shins (if seen at all) lie flat behind them, so the ankles are about as high as the knees."""
+        if torso_angle is None or torso_angle > 35:
+            return False
+        h = bbox[3] - bbox[1]
+        if h <= 0:
+            return False
+        knees = [k for k in (_pt(kp, L_KNEE), _pt(kp, R_KNEE)) if k is not None]
+        legs = leg_geometry(kp)
+        if not knees or not legs or max(g[0] for g in legs) > 35:
+            return False
+        if any((bbox[3] - k[1]) / h > 0.12 for k in knees):
+            return False
+        thigh = max(g[1] for g in legs)
+        for ai, k in ((L_ANKLE, _pt(kp, L_KNEE)), (R_ANKLE, _pt(kp, R_KNEE))):
+            a = _pt(kp, ai)
+            if a is not None and k is not None and a[1] - k[1] > 0.5 * thigh:
+                return False  # this ankle hangs well below its knee: the leg is standing on it
+        return True
 
     @staticmethod
     def _sitting(kp, sh, hip, ank, torso_angle) -> tuple[bool, bool]:

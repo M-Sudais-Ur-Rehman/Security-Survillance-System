@@ -312,3 +312,122 @@ def test_head_and_shoulders_view_is_never_lying_or_falling():
     events += an([], 1000 + 31 / 5, (640, 480))
     assert not {"lying", "falling", "sitting"} & set(labels), labels
     assert not [e for e in events if e.type == "fall"]
+
+
+def _floor_sit(cx=200.0, top=200.0, torso=100.0):
+    """Cross-legged on the floor: upright torso, hips at the bottom, knees out to the sides at hip height."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[9] = (cx - 25, hip_y - 20, 0.9); k[10] = (cx + 25, hip_y - 20, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    k[13] = (cx - 60, hip_y + 8, 0.9); k[14] = (cx + 60, hip_y + 8, 0.9)
+    k[15] = (cx + 15, hip_y + 12, 0.9); k[16] = (cx - 15, hip_y + 12, 0.9)
+    return k
+
+
+def test_sitting_on_the_floor_and_gesturing_is_sitting():
+    """2026-12-17 capture: sitting on the floor was called walking (hands moving shifted the box)."""
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    labels = []
+    for i in range(30):
+        k = _floor_sit()
+        wave = 60 if i % 2 else -60  # arms waving widen the box from side to side
+        k[9, 0] += wave; k[10, 0] += wave
+        crossed = 10 if (i // 2) % 2 else -10
+        k[15, 0] += crossed; k[16, 0] -= crossed
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 8)
+        labels.append(d.action)
+    assert labels[-10:] == ["sitting"] * 10, labels
+
+
+def _kneel(cx=200.0, top=100.0, torso=100.0):
+    """Upright kneeling seen from the front: thighs vertical, knees on the floor, shins hidden behind."""
+    k = np.zeros((17, 3)); k[:, 2] = 0.9
+    sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+    k[0] = (cx, top, 0.9)
+    k[5] = (cx - 20, sh_y, 0.9); k[6] = (cx + 20, sh_y, 0.9)
+    k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
+    k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
+    k[13] = (cx - 14, hip_y + 80, 0.9); k[14] = (cx + 14, hip_y + 80, 0.9)
+    k[15, 2] = k[16, 2] = 0.1  # ankles hidden behind the knees
+    return k
+
+
+def test_kneeling_is_kneeling_not_standing():
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel()
+        d = Detection(1, (170, 90, 230, k[13, 1] + 8), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "kneeling"
+
+
+def test_standing_cut_off_at_the_knees_is_not_kneeling():
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel(top=230)
+        d = Detection(1, (170, 220, 230, 480), 0.9, k)  # box runs into the bottom edge of the picture
+        rec([d], 1000 + i / 10)
+    assert d.action not in ("kneeling", "sitting")
+
+
+def test_close_shot_growing_fast_is_not_running():
+    """2026-12-17 capture: a phone brought close made the box grow fast; that is not running."""
+    rec = ActionRecognizer()
+    labels = []
+    for i in range(15):
+        h = 200 * (1.25 ** i)
+        k = _body(320, 50, h)
+        d = Detection(1, (320 - h / 4, 50, 320 + h / 4, 50 + h), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "running" not in labels, labels
+
+
+def test_running_across_the_picture_is_running():
+    rec = ActionRecognizer()
+    for i in range(15):
+        cx = 100 + 40 * i  # 2 body heights/s at 10 fps for a 200 px person
+        k = _body(cx, 100, 200)
+        d = Detection(1, (cx - 50, 100, cx + 50, 300), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "running"
+
+
+def test_blurred_frame_cannot_start_a_fall_or_a_run():
+    rec = ActionRecognizer()
+    for i in range(10):
+        k = _body(200, 100, 300)
+        d = Detection(1, (150, 100, 250, 400), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "standing"
+    for i in range(3):  # smeared frames: the keypoints jump far and low
+        k = _body(500 + 100 * i, 300, 100, tilt=80)
+        d = Detection(1, (420, 300, 620, 400), 0.9, k)
+        d.blurred = True
+        rec([d], 1001 + i / 10)
+        assert d.action == "standing"
+
+
+def test_blur_gate_flags_only_frames_much_blurrier_than_usual():
+    import cv2
+    from app.ml.blur_gate import BlurGate
+    rng = np.random.default_rng(1)
+    sharp = (rng.random((480, 640, 3)) * 255).astype(np.uint8)
+    blurred = cv2.GaussianBlur(sharp, (21, 21), 8)
+    gate = BlurGate(ratio=0.35)
+    flags = []
+    for img in [sharp] * 8 + [blurred] + [sharp] * 2 + [blurred] * 8:
+        d = Detection(1, (100, 100, 300, 450), 0.9, None)
+        gate(img, [d])
+        flags.append(d.blurred)
+    assert flags[:8] == [False] * 8
+    assert flags[8] is True and flags[9] is False
+    assert flags[11:16] == [True] * 5
+    assert flags[16] is False  # a long blurred stretch becomes the new normal

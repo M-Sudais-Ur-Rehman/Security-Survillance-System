@@ -43,7 +43,7 @@ def dump(device_id: int, dets: list[Detection], events: list, jpeg: bytes, t: fl
             "kp": None if d.keypoints is None else [[round(float(x), 1), round(float(y), 1), round(float(c), 2)]
                                                     for x, y, c in d.keypoints],
             "shown": d.action, "p": None if d.action_conf is None else round(d.action_conf, 3),
-            "rule": d.rule_action, "model": d.model_action, "person": d.person_name, "face": d.face_score,
+            "rule": d.rule_action, "model": d.model_action, "blur": d.blurred, "person": d.person_name, "face": d.face_score,
         })
     line = {"t": round(t, 3), "frame": n, "dets": rows,
             "events": [{"cat": e.category, "type": e.type, "track": e.track_id, "conf": round(float(e.confidence), 3)}

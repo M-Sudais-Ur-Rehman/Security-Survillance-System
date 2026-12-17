@@ -157,6 +157,7 @@ class DevicePipeline:
         self._ml_loading: asyncio.Task | None = None
         self.pose = self.actions = self.interactions = self.anomalies = self.faces = None
         self.kp_filter = None
+        self.blur_gate = None
         self.loop = asyncio.get_running_loop()
         self.sensors = SensorNode(device_id, name, self._emit)  # GPS + wearable IMU (docs/SENSORS.md)
         self.tasks = [asyncio.create_task(self._analysis_loop()), asyncio.create_task(self._health_loop())]
@@ -170,10 +171,12 @@ class DevicePipeline:
         from ..ml.anomaly import AnomalyDetector
         from ..ml.face_stage import FaceStage
         from ..ml.learning.live import LearnedActionRecognizer, LearnedInteractionDetector
+        from ..ml.blur_gate import BlurGate
         from ..ml.keypoint_filter import KeypointFilter
         from ..ml.pose_tracker import PoseTracker
         self.pose = PoseTracker()
         self.kp_filter = KeypointFilter() if settings.keypoint_filter else None
+        self.blur_gate = BlurGate() if settings.blur_gate else None
         self.actions = LearnedActionRecognizer(self.device_id)
         self.interactions = LearnedInteractionDetector(self.actions, self.device_id)
         self.anomalies = AnomalyDetector()
@@ -407,7 +410,10 @@ class DevicePipeline:
         dets = self.pose(det_img)
         if self.kp_filter is not None:
             self.kp_filter(dets, now)  # smoothing + short gap filling before anything reads keypoints
+        if self.blur_gate is not None:
+            self.blur_gate(det_img, dets)  # marks motion-blurred people; their frames don't drive actions
         self.timings["pose_ms"] = (time.time() - t) * 1000
+        getattr(self.actions, "rules", self.actions).frame_size = (w, h)
         self.actions(dets, now)
         face_only, face_events = self.faces(det_img, dets, now)
         self.timings.update(self.faces.timings)
