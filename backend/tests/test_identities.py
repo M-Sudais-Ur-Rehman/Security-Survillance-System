@@ -277,3 +277,20 @@ def test_face_only_detection_on_a_body_is_the_same_person():
         assert face.global_id is None
     assert gids - {None} == {"G1"}
     assert len(r.ids) == 1
+
+
+def test_body_match_when_the_face_is_too_weak_to_match():
+    """A returning person seen far away: their face embedding matches nobody, but the body does."""
+    from app.ml.reid import _Track
+    r = new_reid()
+    g = r._new(1000)
+    body = RNG.normal(size=256); body /= np.linalg.norm(body)
+    g.body_sig, g.last_seen = body, 1000
+    g.face_sig = person()
+    t = _Track(faces=[noisy(blend(g.face_sig, person(), 0.3), 0.05) for _ in range(3)],
+               bodies=[body + 0.01 * RNG.normal(size=256) for _ in range(3)])
+    gid, score, via, info = r._match(t, set(), 1010)
+    assert (gid, via) == (g.gid, "body"), info
+    # but a face that clearly belongs to someone else vetoes the body match
+    t2 = _Track(faces=[noisy(-g.face_sig, 0.01) for _ in range(3)], bodies=t.bodies)
+    assert r._match(t2, set(), 1010)[0] is None

@@ -384,27 +384,52 @@ class GlobalReID:
         return {g.gid for g in self.ids.values() for (dev, tr) in g.active
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
 
+    def _match(self, t: _Track, busy: set[int], now: float) -> tuple[int | None, float, str | None, dict]:
+        """Best earlier identity for this track from all its evidence: (gid, score, via, scores for the log).
+
+        Face first. If the face does not match anyone (a far-away or side-on face gives a weak embedding), the
+        body still can, unless that identity's face clearly belongs to someone else. Previously a face that
+        matched nobody made a new number at once, so a person coming back at a distance always got a new one."""
+        info: dict = {}
+        face_sig = _norm(np.mean(t.faces, axis=0)) if len(t.faces) >= MIN_FACE_OBS else None
+        if face_sig is not None:
+            best, s1, s2 = self._best(face_sig, "face_sig", busy)
+            info.update(face=round(s1, 3), face2=round(s2, 3), face_gid=best)
+            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
+                return best, s1, "face", info
+        if len(t.bodies) >= MIN_BODY_OBS:
+            body_sig = _norm(np.mean(t.bodies, axis=0))
+            best, s1, s2 = self._best(body_sig, "body_sig", busy, since=now - settings.reid_window_minutes * 60)
+            info.update(body=round(s1, 3), body2=round(s2, 3), body_gid=best)
+            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
+                g = self.ids[best]
+                contradicts = (face_sig is not None and g.face_sig is not None and g.face_sig.shape == face_sig.shape
+                               and float(g.face_sig @ face_sig) < settings.reid_face_reject)
+                if not contradicts:
+                    return best, s1, "body", info
+                info["body_rejected_by_face"] = True
+        return None, 0.0, None, info
+
     def _relink(self, key, t: _Track, device_id: int, now: float) -> None:
         """A provisional number got its first real evidence (face or body): if it matches someone seen before,
         this is that person coming back, so the fresh number is folded into the earlier one."""
-        t.provisional = False
         own = self.ids.get(t.gid) if t.gid else None
         if own is None:
+            t.provisional = False
             return
         busy = self._busy(key, device_id, now) | {own.gid}
-        match = None
-        if len(t.faces) >= MIN_FACE_OBS:
-            best, s1, s2 = self._best(_norm(np.mean(t.faces, axis=0)), "face_sig", busy)
-            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
-                match = best
-        elif len(t.bodies) >= MIN_BODY_OBS:
-            best, s1, s2 = self._best(_norm(np.mean(t.bodies, axis=0)), "body_sig", busy,
-                                      since=now - settings.reid_window_minutes * 60)
-            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
-                match = best
-        if match is None or match in own.distinct or own.person_id is not None:
+        match, score, via, info = self._match(t, busy, now)
+        # keep trying while evidence grows (a body match may come after a weak face), for a few seconds
+        if match is None:
+            if t.n > PROVISIONAL_AFTER * 6:
+                t.provisional = False
+                log.info("reid %s/%s: kept %s (no earlier match) %s", key[0], key[1], own.label, info)
+            return
+        t.provisional = False
+        if match in own.distinct or own.person_id is not None:
             return
         keep = self.ids[match]
+        log.info("reid %s/%s: %s is %s again (via %s %.2f) %s", key[0], key[1], own.label, keep.label, via, score, info)
         self._merge(keep, own, now)
         t.gid = keep.gid
 
@@ -415,20 +440,13 @@ class GlobalReID:
             cands = [g for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy and g.status == "active"]
             if cands:
                 gid, via = max(cands, key=lambda g: g.last_seen).gid, "identity"
-        if gid is None and len(t.faces) >= MIN_FACE_OBS:
-            sig = _norm(np.mean(t.faces, axis=0))
-            best, s1, s2 = self._best(sig, "face_sig", busy)
-            if best is not None and s1 >= settings.reid_face_threshold and s1 - s2 >= 0.08:
-                gid, score, via = best, s1, "face"
-            elif d.person_id is None:
+        info: dict = {}
+        if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
+            gid, score, via, info = self._match(t, busy, now)
+            if gid is None and d.person_id is None:
                 gid, via = self._new(now).gid, "new"
-        if gid is None and len(t.bodies) >= MIN_BODY_OBS and not t.faces:
-            sig = _norm(np.mean(t.bodies, axis=0))
-            best, s1, s2 = self._best(sig, "body_sig", busy, since=now - settings.reid_window_minutes * 60)
-            if best is not None and s1 >= settings.reid_body_threshold and s1 - s2 >= 0.05:
-                gid, score, via = best, s1, "body"
-            else:
-                gid, via = self._new(now).gid, "new"
+                # still allow a later, stronger match (more face or body samples) to fold it into an earlier id
+                t.provisional = True
         if gid is None and d.person_id is not None:
             gid, via = self._new(now).gid, "new"
         if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS:
@@ -439,6 +457,7 @@ class GlobalReID:
             t.provisional = True
         if gid is None:
             return None
+        log.info("reid %s/%s: -> %s via %s %s", key[0], key[1], self.ids[gid].label, via, info)
         t.gid = gid
         g = self.ids[gid]
         g.dirty = True
