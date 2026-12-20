@@ -197,7 +197,11 @@ class SensorNode:
                                  "imu_live": time.time() - self.last_imu_rx < 3}, self.device_id)
             return
         if kind == "sensor_error":
-            self.sensor_errors[str(msg.get("sensor", "unknown"))[:16]] = str(msg.get("error", ""))[:200]
+            sensor, error = str(msg.get("sensor", "unknown"))[:16], str(msg.get("error") or "")[:200]
+            if error:
+                self.sensor_errors[sensor] = error
+            else:  # the sensor recovered (e.g. GPS lock after approximate network fixes)
+                self.sensor_errors.pop(sensor, None)
             await hub.broadcast({"type": "wearable_status", "device_id": self.device_id,
                                  "errors": self.sensor_errors}, self.device_id)
             return

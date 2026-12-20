@@ -74,6 +74,15 @@ flowchart LR
   reported accuracy; 99.9 % Mahalanobis gate rejects jumps; three consistent rejected fixes in a
   row re-initialise the filter (a real relocation, e.g. after a tunnel). Speed blends the filter
   velocity with the chip's Doppler speed. The dashboard gets both filtered and raw positions.
+* **Network vs GPS fixes**: phones first report Wi-Fi / mobile-network positions (often a few
+  hundred metres off, sometimes with an optimistic accuracy) and only later a real GPS lock.
+  Fixes worse than `GPS_MAX_ACCURACY_M` (75 m) are ignored for 30 s after any good fix. Rejected
+  fixes that agree with each other (within 15 s) re-initialise the filter when their accuracy is
+  at least twice as good as the fixes the estimate was built from, even while the wearer is still
+  (a phone on a desk or a camera phone used to stay locked on its first Wi-Fi position), when the
+  device is moving and the fixes are of similar quality, or when nothing has been accepted for 30 s.
+  The phone page warns when it only gets approximate (> 100 m) fixes: Precise location / Google
+  Location Accuracy is off, the phone is indoors, or it is a laptop (no GPS chip).
 * **Zones** (`/api/geofences`): polygon or circle (`center` + `radius_m`), `mode` inside / outside /
   both, optional `dwell_seconds`. Transitions need two consecutive fixes outside a hysteresis band
   of half the GPS error, so a person standing on the boundary does not flap. Events: `enter`,
