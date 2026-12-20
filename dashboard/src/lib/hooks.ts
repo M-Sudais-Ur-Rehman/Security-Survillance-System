@@ -1,4 +1,4 @@
-import { DependencyList, useCallback, useEffect, useRef, useState } from "react";
+import { DependencyList, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api";
 import { useSearchParams } from "react-router-dom";
 import { getPrefs } from "./prefs";
@@ -77,3 +77,14 @@ export function useHighlight(param = "device") {
 }
 /** Ring + glow for the element a deep link points at. */
 export const highlightCls = "ring-2 ring-brand/70 shadow-glow";
+
+/** One shared 1-second clock for every "waiting 3m 12s" label on a page (instead of a timer per row). */
+const secListeners = new Set<() => void>();
+let secTimer = 0;
+let secNow = Date.now();
+function subscribeSecond(l: () => void) {
+  secListeners.add(l);
+  if (!secTimer) secTimer = window.setInterval(() => { secNow = Date.now(); secListeners.forEach((f) => f()); }, 1000);
+  return () => { secListeners.delete(l); if (!secListeners.size) { clearInterval(secTimer); secTimer = 0; } };
+}
+export const useSecond = () => useSyncExternalStore(subscribeSecond, () => secNow);

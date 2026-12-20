@@ -81,7 +81,7 @@ export default function MapPage() {
   }
 
   return (
-    <div className="relative flex h-full flex-col lg:flex-row">
+    <div className="relative flex h-full flex-col lg:h-[calc(100dvh-4rem)] lg:flex-row">
       <div className="relative min-h-[420px] flex-1">
         <MapView devices={devices} online={online} gps={gps} trails={layers.trails} fences={layers.fences ? fences : []} events={layers.alerts ? alerts : []} heading
           onDeviceClick={(d) => { const p = gps[d.id]?.at(-1); if (p) setFly([p.lat, p.lon]); else if (d.last_lat) setFly([d.last_lat, d.last_lon!]); }}>

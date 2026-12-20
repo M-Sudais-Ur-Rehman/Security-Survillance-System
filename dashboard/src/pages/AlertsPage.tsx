@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Cctv, Clock3, Film, FingerprintPattern, Inbox, Keyboard, Map as MapIcon, ShieldCheck, Siren, Timer, UserCheck, UserSquare2, X as XIcon } from "lucide-react";
 import { AssignMenu, CaseStatusBadge, CaseStepper, CaseTimeline, EscalateMenu, ResolveMenu, useDirectory } from "@/components/CaseActions";
@@ -9,13 +9,14 @@ import { Bell, Check, CheckCheck, Download, FileText, Filter, MapPin, RefreshCw,
 import { toast } from "sonner";
 import { ApiError, authUrl, DISPOSITIONS, EventRow, fmtTs, LabelSet, parseTs, post } from "@/lib/api";
 import { canOperate, useAuth } from "@/lib/auth";
-import { useApi } from "@/lib/hooks";
+import { useApi, useSecond } from "@/lib/hooks";
 import { useLive, useLiveStore } from "@/lib/live";
 import { cn, DEFAULT_LABELS, download, SEVERITIES, sevStyle, titleCase } from "@/lib/utils";
 import { Badge, Button, Card, Drawer, EmptyState, ErrorState, Field, Input, PageHeader, Select, SeverityBadge, Tabs } from "@/components/ui";
 import EventItem, { CATEGORY_ICON, describe } from "@/components/EventItem";
 import MapView from "@/components/MapView";
 
+const PAGE = 60; // alert rows rendered per step
 const CATEGORIES = ["person", "action", "anomaly", "interaction", "imu", "geofence", "gps", "fusion", "system"];
 type Status = "open" | "acked" | "alerts" | "all";
 const REVIEWABLE = new Set(["action", "interaction", "anomaly", "imu", "fusion"]);
@@ -77,9 +78,8 @@ const LEGACY: Record<string, Queue> = { open: "new", acked: "progress" };
 const SLA_SECONDS = 300;
 
 function Age({ ts }: { ts: string }) {
-  const [, tick] = useState(0);
-  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []);
-  const sec = Math.max(0, (Date.now() - parseTs(ts).getTime()) / 1000);
+  const now = useSecond();
+  const sec = Math.max(0, (now - parseTs(ts).getTime()) / 1000);
   const late = sec > SLA_SECONDS;
   return (
     <span title={`Waiting ${fmtDuration(sec)} · target ${SLA_SECONDS / 60} min`} className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]", late ? "bg-red-500/15 text-red-300" : "bg-slate-800 text-slate-300")}>
@@ -97,6 +97,46 @@ function QueueTile({ label, value, display, icon, tone, active, onClick, sub }: 
     </button>
   );
 }
+
+interface RowActions { hover: (idx: number) => void; open: (id: number) => void; toggle: (id: number) => void; ack: (ids: number[]) => void }
+/** One alert line. Memoised: moving the keyboard cursor or a new live alert re-renders only the rows that changed. */
+const AlertRow = memo(function AlertRow({ e, deviceName, isCursor, isOpen, checked, operate, animate, assignee, actions, idx }: {
+  e: EventRow; deviceName: string; isCursor: boolean; isOpen: boolean; checked: boolean; operate: boolean; animate: boolean; assignee?: string; actions: RowActions; idx: number;
+}) {
+  const Icon = CATEGORY_ICON[e.category] ?? Bell;
+  const s = sevStyle(e.severity);
+  const st = caseOf(e);
+  return (
+    <div data-row={e.id} onMouseEnter={() => actions.hover(idx)}
+      className={cn("relative flex items-center gap-2 px-3 py-2.5 sm:gap-3 transition-colors hover:bg-white/[.025]", isOpen && "bg-brand/5", isCursor && "bg-white/[.03]", animate && "animate-row-in")}>
+      <span className="absolute inset-y-1 left-0 w-[3px] rounded-r" style={{ background: e.alert && st !== "resolved" ? s.hex : "transparent" }} />
+      {operate && e.alert
+        ? <input type="checkbox" aria-label={`Select ${e.type} alert`} checked={checked} onChange={() => actions.toggle(e.id)} className="h-4 w-4 accent-cyan-400" />
+        : <span className="w-4" />}
+      <span className="hidden w-16 font-mono text-xs text-slate-500 sm:inline">{parseTs(e.ts).toLocaleTimeString([], { hour12: false })}</span>
+      <div className={cn("hidden h-9 w-9 shrink-0 place-items-center rounded-lg sm:grid", s.bg, s.text, e.severity === "critical" && st === "new" && "animate-pulse")}><Icon size={16} /></div>
+      <button onClick={() => actions.open(e.id)} className="min-w-0 flex-1 text-left">
+        <div className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium text-slate-100">{describe(e)}</span>
+          {e.recording_id && <Film size={12} className="shrink-0 text-brand" aria-label="has clip" />}
+          {e.data?.feedback && <Badge tone={e.data.feedback.correct ? "green" : "violet"}>{e.data.feedback.correct ? "confirmed" : "corrected"}</Badge>}
+        </div>
+        <div className="truncate text-xs text-slate-500">{deviceName} · {titleCase(e.category)}{e.track_id != null && ` · track #${e.track_id}`}{e.confidence != null && ` · ${Math.round(e.confidence * 100)}%`}</div>
+      </button>
+      {e.alert && <span className="hidden lg:inline-flex"><CaseStatusBadge ev={e} /></span>}
+      {e.alert && st === "new" && <span className="hidden md:inline-flex"><Age ts={e.ts} /></span>}
+      <SeverityBadge severity={e.severity} />
+      {e.alert && <span className="hidden sm:inline-flex">{operate ? <AssignMenu ev={e} compact /> : <Avatar name={assignee} size={26} />}</span>}
+      <div className="flex shrink-0 items-center justify-end gap-0.5 sm:w-[104px]">
+        {!e.alert ? <span className="text-xs text-slate-600">event</span>
+          : !operate ? null
+          : st === "new" ? <Button size="sm" variant="outline" onClick={() => actions.ack([e.id])}><Check size={13} /> Ack</Button>
+          : st !== "resolved" ? <><EscalateMenu ev={e} size="icon" /><ResolveMenu ev={e} size="icon" /></>
+          : <span className="text-xs text-emerald-400/80">✓ closed</span>}
+      </div>
+    </div>
+  );
+});
 
 export default function AlertsPage() {
   const { user } = useAuth();
@@ -162,15 +202,30 @@ export default function AlertsPage() {
   const firstPaint = useRef(true);
   useEffect(() => { if (!loading) setTimeout(() => (firstPaint.current = false), 50); }, [loading]);
 
+  // Render the list in pages: a few hundred rows of menus and badges made the tab sluggish.
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => setLimit(PAGE), [queue, f]);
+  useEffect(() => { if (cursor >= limit - 5) setLimit((l) => l + PAGE); }, [cursor, limit]);
+  const more = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = more.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([x]) => x.isIntersecting && setLimit((l) => l + PAGE), { rootMargin: "400px" });
+    io.observe(el);
+    return () => io.disconnect();
+  });
+  const indexOf = useMemo(() => new Map(list.map((e, i) => [e.id, i])), [list]);
   const groups = useMemo(() => {
-    const g: { day: string; items: EventRow[] }[] = [];
-    for (const e of list) {
+    const g: { day: string; items: EventRow[]; total: number }[] = [];
+    list.forEach((e, i) => {
       const day = parseTs(e.ts).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
-      if (g.at(-1)?.day !== day) g.push({ day, items: [] });
-      g.at(-1)!.items.push(e);
-    }
-    return g;
-  }, [list]);
+      if (g.at(-1)?.day !== day) g.push({ day, items: [], total: 0 });
+      const cur = g.at(-1)!;
+      cur.total++;
+      if (i < limit) cur.items.push(e);
+    });
+    return g.filter((x) => x.items.length);
+  }, [list, limit]);
 
   const openId = Number(params.get("event")) || null;
   const current = openId ? merged.find((e) => e.id === openId) ?? (updates[openId] as EventRow | undefined) ?? liveEvents.find((e) => e.id === openId) ?? null : null;
@@ -203,6 +258,12 @@ export default function AlertsPage() {
     toast.success(`Exported ${src.length} row${src.length === 1 ? "" : "s"}`);
   }
   const toggle = (id: number) => setSelected((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  // Stable callbacks for the memoised rows (they read the latest handlers through a ref).
+  const handlers = useRef({ open: openEvent, ack, toggle });
+  handlers.current = { open: openEvent, ack, toggle };
+  const rowActions = useMemo<RowActions>(() => ({
+    hover: (i) => setCursor(i), open: (id) => handlers.current.open(id), toggle: (id) => handlers.current.toggle(id), ack: (ids) => handlers.current.ack(ids),
+  }), []);
 
   // Keyboard triage: J/K move, Enter opens, A acknowledges, X selects, M assigns to me.
   useEffect(() => {
@@ -310,47 +371,22 @@ export default function AlertsPage() {
           )}
           {groups.map((g) => (
             <div key={g.day}>
-              <div className="mb-2 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-slate-500">{g.day}<span className="h-px flex-1 bg-line" /><span>{g.items.length}</span></div>
+              <div className="mb-2 flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-slate-500">{g.day}<span className="h-px flex-1 bg-line" /><span>{g.total}</span></div>
               <Card className="divide-y divide-line/60 overflow-visible">
                 {g.items.map((e) => {
-                  const Icon = CATEGORY_ICON[e.category] ?? Bell;
-                  const s = sevStyle(e.severity);
-                  const st = caseOf(e);
-                  const isCursor = list[cursor]?.id === e.id;
-                  return (
-                    <div key={e.id} data-row={e.id} onMouseEnter={() => setCursor(list.indexOf(e))}
-                      className={cn("relative flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[.025]", shown?.id === e.id && "bg-brand/5", isCursor && "bg-white/[.03]", !firstPaint.current && "animate-row-in")}>
-                      <span className="absolute inset-y-1 left-0 w-[3px] rounded-r" style={{ background: e.alert && st !== "resolved" ? s.hex : "transparent" }} />
-                      {operate && e.alert
-                        ? <input type="checkbox" aria-label={`Select ${e.type} alert`} checked={selected.has(e.id)} onChange={() => toggle(e.id)} className="h-4 w-4 accent-cyan-400" />
-                        : <span className="w-4" />}
-                      <span className="hidden w-16 font-mono text-xs text-slate-500 sm:inline">{parseTs(e.ts).toLocaleTimeString([], { hour12: false })}</span>
-                      <div className={cn("grid h-9 w-9 shrink-0 place-items-center rounded-lg", s.bg, s.text, e.severity === "critical" && st === "new" && "animate-pulse")}><Icon size={16} /></div>
-                      <button onClick={() => openEvent(e.id)} className="min-w-0 flex-1 text-left">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-medium text-slate-100">{describe(e)}</span>
-                          {e.recording_id && <Film size={12} className="shrink-0 text-brand" aria-label="has clip" />}
-                          {e.data?.feedback && <Badge tone={e.data.feedback.correct ? "green" : "violet"}>{e.data.feedback.correct ? "confirmed" : "corrected"}</Badge>}
-                        </div>
-                        <div className="truncate text-xs text-slate-500">{name(e.device_id)} · {titleCase(e.category)}{e.track_id != null && ` · track #${e.track_id}`}{e.confidence != null && ` · ${Math.round(e.confidence * 100)}%`}</div>
-                      </button>
-                      {e.alert && <span className="hidden lg:inline-flex"><CaseStatusBadge ev={e} /></span>}
-                      {e.alert && st === "new" && <span className="hidden md:inline-flex"><Age ts={e.ts} /></span>}
-                      <SeverityBadge severity={e.severity} />
-                      {e.alert && (operate ? <AssignMenu ev={e} compact /> : <Avatar name={people.find((p) => p.id === e.assigned_to)?.username} size={26} />)}
-                      <div className="flex w-[104px] items-center justify-end gap-0.5">
-                        {!e.alert ? <span className="text-xs text-slate-600">event</span>
-                          : !operate ? null
-                          : st === "new" ? <Button size="sm" variant="outline" onClick={() => ack([e.id])}><Check size={13} /> Ack</Button>
-                          : st !== "resolved" ? <><EscalateMenu ev={e} size="icon" /><ResolveMenu ev={e} size="icon" /></>
-                          : <span className="text-xs text-emerald-400/80">✓ closed</span>}
-                      </div>
-                    </div>
-                  );
+                  const idx = indexOf.get(e.id) ?? 0;
+                  return <AlertRow key={e.id} e={e} deviceName={name(e.device_id)} isCursor={cursor === idx} isOpen={shown?.id === e.id}
+                    checked={selected.has(e.id)} operate={operate} animate={!firstPaint.current}
+                    assignee={e.assigned_to ? people.find((p) => p.id === e.assigned_to)?.username : undefined} actions={rowActions} idx={idx} />;
                 })}
               </Card>
             </div>
           ))}
+          {list.length > limit && (
+            <div ref={more} className="flex justify-center">
+              <Button size="sm" variant="ghost" onClick={() => setLimit((l) => l + PAGE)}>Show more ({list.length - limit} older)</Button>
+            </div>
+          )}
         </div>
       )}
 

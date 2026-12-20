@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Activity, ArrowRight, BarChart3, BellRing, Cctv, Check, Circle, Film, Gauge as GaugeIcon, MapPinned, PlayCircle, Radio, Rocket, ScanFace, Siren, Timer, UserCheck, Users, X } from "lucide-react";
 import { toast } from "sonner";
 import { AssignMenu, CaseStatusBadge } from "@/components/CaseActions";
@@ -16,11 +15,48 @@ import { cn, deviceColor, sevStyle, titleCase } from "@/lib/utils";
 import { Button, Card, CardHeader, CountUp, EmptyState, Gauge, SeverityBadge, Stat, StatusDot, Tabs } from "@/components/ui";
 import VideoTile from "@/components/VideoTile";
 import { HIDDEN } from "@/components/layout/nav";
-import MapView from "@/components/MapView";
 import EventItem from "@/components/EventItem";
 
 const CAT_COLORS: Record<string, string> = { person: "#fbbf24", action: "#22d3ee", anomaly: "#ef4444", interaction: "#a78bfa", imu: "#34d399", geofence: "#fb923c", gps: "#60a5fa", fusion: "#f472b6", system: "#94a3b8" };
-const tooltipStyle = { background: "#0f172a", border: "1px solid #1e293b", borderRadius: 8, fontSize: 12 };
+const MapView = lazy(() => import("@/components/MapView"));
+const HourlyChart = lazy(() => import("@/components/OverviewCharts").then((m) => ({ default: m.HourlyChart })));
+const CategoryPie = lazy(() => import("@/components/OverviewCharts").then((m) => ({ default: m.CategoryPie })));
+
+/** GPS trails on the overview: its own component so 1 Hz GPS updates don't re-render the whole page. */
+function FieldMap({ events }: { events: EventRow[] }) {
+  const devices = useLive((s) => s.devices);
+  const online = useLive((s) => s.online);
+  const gps = useLive((s) => s.gps);
+  return <MapView devices={devices} online={online} gps={gps} events={events} />;
+}
+
+/** Motion state per unit (reads the IMU stream, which updates several times a second). */
+function UnitStatus() {
+  const devices = useLive((s) => s.devices);
+  const online = useLive((s) => s.online);
+  const imu = useLive((s) => s.imu);
+  const frameStats = useLive((s) => s.frameStats);
+  return (
+    <div className="divide-y divide-line/60">
+      {devices.length === 0 && <div className="py-10 text-center text-sm text-slate-500">No devices registered.</div>}
+      {devices.slice(0, 7).map((d) => {
+        const last = imu[d.id]?.[imu[d.id].length - 1];
+        const fs = frameStats[d.id];
+        return (
+          <Link key={d.id} to={`/sensors?device=${d.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-white/[.02]">
+            <StatusDot online={online.has(d.id)} />
+            <span className="h-2 w-2 rounded-full" style={{ background: deviceColor(d.id) }} />
+            <span className="flex-1 truncate text-sm text-slate-200">{d.name}</span>
+            {fs && online.has(d.id) && <span className="text-xs text-slate-500">{fs.people} ppl</span>}
+            <span className={cn("rounded-md px-2 py-0.5 text-xs", last?.state === "fall" || last?.state === "falling" ? "bg-red-500/15 text-red-300" : "bg-slate-800 text-slate-300")}>
+              {online.has(d.id) ? titleCase((last as { activity?: string } | undefined)?.activity ?? last?.state ?? "—") : "offline"}
+            </span>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
 
 export default function OverviewPage() {
   useTick(15000);
@@ -28,8 +64,6 @@ export default function OverviewPage() {
   const online = useLive((s) => s.online);
   const liveEvents = useLive((s) => s.events);
   const frameStats = useLive((s) => s.frameStats);
-  const gps = useLive((s) => s.gps);
-  const imu = useLive((s) => s.imu);
   const nav = useNavigate();
   const { user } = useAuth();
   const [hideSetup, setHideSetup] = useState(localStorage.getItem("cc.setupHidden") === "1");
@@ -54,7 +88,8 @@ export default function OverviewPage() {
     const ids = new Set(history.map((e) => e.id));
     return [...liveEvents.filter((e) => !ids.has(e.id)), ...history];
   }, [history, liveEvents]);
-  const alerts = events.filter((e) => e.alert);
+  const alerts = useMemo(() => events.filter((e) => e.alert), [events]);
+  const mapAlerts = useMemo(() => alerts.slice(0, 50), [alerts]);
   const openAlerts = alerts.filter((e) => !e.acknowledged_at);
   const critical = openAlerts.filter((e) => e.severity === "critical" || e.severity === "high");
   const peopleNow = Object.entries(frameStats).filter(([id]) => online.has(+id)).reduce((n, [, s]) => n + s.people, 0);
@@ -206,28 +241,11 @@ export default function OverviewPage() {
       <div className="grid gap-5 xl:grid-cols-3">
         <Card className="overflow-hidden xl:col-span-2">
           <CardHeader icon={<Radio size={16} />} title="Field units" subtitle="GPS positions and trails" actions={<Link to="/map" className="text-xs text-brand hover:underline">Open map →</Link>} />
-          <div className="h-[320px]"><MapView devices={devices} online={online} gps={gps} events={alerts.slice(0, 50)} /></div>
+          <div className="h-[320px]"><Suspense fallback={null}><FieldMap events={mapAlerts} /></Suspense></div>
         </Card>
         <Card>
           <CardHeader icon={<Activity size={16} />} title="Unit status" subtitle="Wearable motion state" />
-          <div className="divide-y divide-line/60">
-            {devices.length === 0 && <div className="py-10 text-center text-sm text-slate-500">No devices registered.</div>}
-            {devices.slice(0, 7).map((d) => {
-              const last = imu[d.id]?.[imu[d.id].length - 1];
-              const fs = frameStats[d.id];
-              return (
-                <Link key={d.id} to={`/sensors?device=${d.id}`} className="flex items-center gap-3 px-4 py-2.5 hover:bg-white/[.02]">
-                  <StatusDot online={online.has(d.id)} />
-                  <span className="h-2 w-2 rounded-full" style={{ background: deviceColor(d.id) }} />
-                  <span className="flex-1 truncate text-sm text-slate-200">{d.name}</span>
-                  {fs && online.has(d.id) && <span className="text-xs text-slate-500">{fs.people} ppl</span>}
-                  <span className={cn("rounded-md px-2 py-0.5 text-xs", last?.state === "fall" || last?.state === "falling" ? "bg-red-500/15 text-red-300" : "bg-slate-800 text-slate-300")}>
-                    {online.has(d.id) ? titleCase((last as { activity?: string } | undefined)?.activity ?? last?.state ?? "—") : "offline"}
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
+          <UnitStatus />
         </Card>
       </div>
 
@@ -235,15 +253,7 @@ export default function OverviewPage() {
         <Card className="lg:col-span-2">
           <CardHeader icon={<Activity size={16} />} title="Activity, last 24 hours" subtitle="Events vs alerts per hour" />
           <div className="h-56 p-3">
-            <ResponsiveContainer>
-              <BarChart data={hourly} margin={{ left: -20, right: 8, top: 8 }}>
-                <XAxis dataKey="label" tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" interval={2} />
-                <YAxis tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" allowDecimals={false} />
-                <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "rgba(255,255,255,.03)" }} />
-                <Bar dataKey="events" stackId="a" fill="#22d3ee" fillOpacity={0.7} name="Events" />
-                <Bar dataKey="alerts" stackId="a" fill="#ef4444" radius={[3, 3, 0, 0]} name="Alerts" />
-              </BarChart>
-            </ResponsiveContainer>
+            <Suspense fallback={null}><HourlyChart data={hourly} /></Suspense>
           </div>
         </Card>
         <Card>
@@ -251,14 +261,7 @@ export default function OverviewPage() {
           <div className="flex items-center gap-2 p-3">
             <div className="h-40 w-40 shrink-0">
               {byCat.length ? (
-                <ResponsiveContainer>
-                  <PieChart>
-                    <Pie data={byCat} dataKey="value" nameKey="name" innerRadius={42} outerRadius={68} paddingAngle={2} stroke="none">
-                      {byCat.map((c) => <Cell key={c.name} fill={CAT_COLORS[c.name] ?? "#64748b"} />)}
-                    </Pie>
-                    <Tooltip contentStyle={tooltipStyle} />
-                  </PieChart>
-                </ResponsiveContainer>
+                <Suspense fallback={null}><CategoryPie data={byCat} colors={CAT_COLORS} /></Suspense>
               ) : <div className="grid h-full place-items-center text-xs text-slate-500">No data</div>}
             </div>
             <div className="min-w-0 flex-1 space-y-1.5">

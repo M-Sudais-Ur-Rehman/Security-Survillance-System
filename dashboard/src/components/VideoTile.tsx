@@ -129,7 +129,19 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
   const optsRef = useRef({ boxes: prefs.showBoxes, skeleton: prefs.showSkeleton });
   optsRef.current = { boxes: prefs.showBoxes, skeleton: prefs.showSkeleton };
 
+  // Only stream video while the tile is on screen (scrolled away = the server stops sending it).
+  const [inView, setInView] = useState(true);
   useEffect(() => {
+    const el = wrap.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([e]) => setInView(e.isIntersecting), { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!inView) return;
+    lastFrame.current = 0; setStale(false);
     let busy = false;
     const img = new Image();
     const off = store.onFrame(deviceId, (f) => {
@@ -146,7 +158,7 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
     });
     const t = setInterval(() => setStale(lastFrame.current > 0 && Date.now() - lastFrame.current > 4000), 1000);
     return () => { off(); clearInterval(t); };
-  }, [deviceId, store]);
+  }, [deviceId, store, inView]);
 
   useEffect(() => {
     const h = () => setFs(document.fullscreenElement === wrap.current);
@@ -217,8 +229,8 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/85 to-transparent px-3 pb-2 pt-8">
           <div className="flex items-center gap-2 font-mono text-[11px] text-slate-300">
             <span className="flex items-center gap-1"><Users size={12} /> {stats?.people ?? 0}</span>
-            {!compact && <span>{stats?.fps ?? 0} fps</span>}
-            {!compact && <span>{stats?.latency ?? "-"} ms</span>}
+            {!compact && <span className="hidden whitespace-nowrap sm:inline">{stats?.fps ?? 0} fps</span>}
+            {!compact && <span className="hidden whitespace-nowrap sm:inline">{stats?.latency ?? "-"} ms</span>}
             {health?.tamper && <Badge tone="red">Tamper: {health.tamper}</Badge>}
             {hstate && hstate !== "ok" && <Badge tone={hstate === "degraded" ? "amber" : "red"}>{hstate}</Badge>}
             {health?.low_light && <Badge tone="amber">low light</Badge>}
