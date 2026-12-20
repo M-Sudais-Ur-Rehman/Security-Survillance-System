@@ -2,6 +2,7 @@
 
 Server pushes: frame | gps | imu | event | alert | device_status   (docs/ARCHITECTURE.md section 4.3)
 Client sends : {"type":"subscribe","device_ids":[1,2]}   (empty/null = all devices)
+               {"type":"frames","device_ids":[1,2]}      (video only for these cameras; [] = none, null = all)
                {"type":"record","device_id":1,"action":"start"|"stop"}   (operator+)
 """
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
@@ -31,6 +32,8 @@ async def dashboard_ws(ws: WebSocket, token: str):
             data = await ws.receive_json()
             if data.get("type") == "subscribe":
                 hub.subscribe(ws, data.get("device_ids"))
+            elif data.get("type") == "frames":
+                hub.watch_frames(ws, data.get("device_ids"))
             elif data.get("type") == "record" and ROLE_LEVEL[user.role] >= ROLE_LEVEL["operator"]:
                 pipe = manager.pipelines.get(int(data["device_id"]))
                 if pipe:

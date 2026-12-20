@@ -30,15 +30,6 @@
 @keyframes wiggle { 0%,100% { transform: rotate(0) } 15% { transform: rotate(-14deg) } 30% { transform: rotate(12deg) } 45% { transform: rotate(-8deg) } 60% { transform: rotate(4deg) } }
 
 /* Leaflet dark theme */
-.leaflet-container { background: #070b14; font-family: inherit; }
-.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #0f172a; color: #e2e8f0; border: 1px solid #1e293b; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
-.leaflet-popup-content { margin: 10px 14px; font-size: 13px; }
-.leaflet-bar a { background: #0f172a !important; color: #cbd5e1 !important; border-color: #1e293b !important; }
-.leaflet-bar a:hover { background: #1e293b !important; }
-.leaflet-control-attribution { background: rgba(7, 11, 20, .7) !important; color: #64748b !important; }
-.leaflet-control-attribution a { color: #94a3b8 !important; }
-.leaflet-tooltip { background: #0f172a; color: #e2e8f0; border: 1px solid #334155; }
-.leaflet-tooltip:before { display: none; }
 .device-pin { position: relative; }
 .device-pin .ring { position: absolute; inset: -8px; border-radius: 9999px; animation: pulse-ring 1.8s cubic-bezier(.2,.6,.4,1) infinite; }
 @keyframes pulse-ring { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(1.8); opacity: 0 } }

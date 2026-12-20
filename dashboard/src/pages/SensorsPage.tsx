@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useSearchParams } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -119,6 +119,21 @@ function WearerStrip({ id }: { id: number }) {
   );
 }
 
+/** 30 minutes of stored samples: memoised so the live IMU stream (several updates a second) doesn't redraw it. */
+const HistoryChart = memo(function HistoryChart({ data }: { data: { t: number; acc: number | null; gyro: number | null }[] }) {
+  return (
+    <ResponsiveContainer>
+      <AreaChart data={data} margin={{ left: -18, right: 8, top: 8 }}>
+        <XAxis dataKey="t" tickFormatter={(t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" minTickGap={50} />
+        <YAxis tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" />
+        <Tooltip contentStyle={tooltipStyle} labelFormatter={(t) => new Date(t as number).toLocaleTimeString()} />
+        <Area dataKey="acc" stroke="#22d3ee" fill="#22d3ee22" isAnimationActive={false} name="|a|" />
+        <Area dataKey="gyro" stroke="#fbbf24" fill="transparent" isAnimationActive={false} name="|ω|" />
+      </AreaChart>
+    </ResponsiveContainer>
+  );
+});
+
 function DevicePanel({ id }: { id: number }) {
   const data = (useLive((s) => s.imu[id]) || []) as Ext[];
   const online = useLive((s) => s.online.has(id));
@@ -183,17 +198,7 @@ function DevicePanel({ id }: { id: number }) {
         <Card className="xl:col-span-2">
           <CardHeader icon={<Timer size={16} />} title="Stored history" subtitle="1 Hz samples saved on the server (last 30 min)" />
           <div className="h-48 p-2">
-            {hist.length ? (
-              <ResponsiveContainer>
-                <AreaChart data={hist} margin={{ left: -18, right: 8, top: 8 }}>
-                  <XAxis dataKey="t" tickFormatter={(t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" minTickGap={50} />
-                  <YAxis tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" />
-                  <Tooltip contentStyle={tooltipStyle} labelFormatter={(t) => new Date(t as number).toLocaleTimeString()} />
-                  <Area dataKey="acc" stroke="#22d3ee" fill="#22d3ee22" isAnimationActive={false} name="|a|" />
-                  <Area dataKey="gyro" stroke="#fbbf24" fill="transparent" isAnimationActive={false} name="|ω|" />
-                </AreaChart>
-              </ResponsiveContainer>
-            ) : <div className="grid h-full place-items-center text-sm text-slate-500">No stored samples yet.</div>}
+            {hist.length ? <HistoryChart data={hist} /> : <div className="grid h-full place-items-center text-sm text-slate-500">No stored samples yet.</div>}
           </div>
         </Card>
         <Card>

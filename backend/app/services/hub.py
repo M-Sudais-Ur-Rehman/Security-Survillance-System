@@ -8,9 +8,11 @@ can never stall the cameras or the other dashboards:
   * a client that cannot accept a message for SEND_TIMEOUT seconds is disconnected.
 """
 import asyncio
+import base64
 import contextlib
 import json
 import logging
+import time
 from collections import deque
 
 from fastapi import WebSocket
@@ -19,12 +21,16 @@ log = logging.getLogger(__name__)
 QUEUE_MAX = 500
 SEND_TIMEOUT = 10.0
 CRITICAL = {"alert", "device_status"}
+META_INTERVAL = 0.5  # seconds between frame_meta messages per camera
 
 
 class _Client:
     def __init__(self, ws: WebSocket) -> None:
         self.ws = ws
         self.subs: set[int] | None = None  # None = all devices
+        # Cameras whose video this client is showing right now (None = all, for older clients). Only video
+        # frames are filtered by this: events, GPS and IMU still follow `subs`.
+        self.frame_subs: set[int] | None = None
         self.frames: dict[int, str] = {}   # device_id -> newest unsent frame JSON
         self.queue: deque[tuple[str, str]] = deque()  # (type, json)
         self.wake = asyncio.Event()
@@ -34,6 +40,9 @@ class _Client:
 
     def wants(self, device_id: int | None) -> bool:
         return self.subs is None or device_id is None or device_id in self.subs
+
+    def wants_frame(self, device_id: int | None) -> bool:
+        return self.frame_subs is None or device_id in self.frame_subs
 
     def put(self, kind: str, text: str, device_id: int | None) -> None:
         if kind == "frame" and device_id is not None:
@@ -55,6 +64,7 @@ class _Client:
 class DashboardHub:
     def __init__(self) -> None:
         self.clients: dict[WebSocket, _Client] = {}
+        self._meta_t: dict[int, float] = {}
 
     async def connect(self, ws: WebSocket) -> None:
         c = _Client(ws)
@@ -71,6 +81,32 @@ class DashboardHub:
         if c:
             c.subs = set(device_ids) if device_ids else None
 
+    def watch_frames(self, ws: WebSocket, device_ids: list[int] | None) -> None:
+        """Video frames only for these cameras ([] = none, e.g. a page without video or a background tab)."""
+        c = self.clients.get(ws)
+        if c:
+            c.frame_subs = None if device_ids is None else {int(i) for i in device_ids}
+            for d in [d for d in c.frames if not c.wants_frame(d)]:
+                del c.frames[d]
+
+    def publish_frame(self, msg: dict, jpeg: bytes, device_id: int) -> None:
+        """A camera frame: the picture goes only to dashboards showing this camera; the others get a
+        small `frame_meta` (people, actions, recording) at most twice a second for counters and badges."""
+        watchers, others = [], []
+        for c in self.clients.values():
+            if c.wants(device_id):
+                (watchers if c.wants_frame(device_id) else others).append(c)
+        if watchers:
+            text = json.dumps({**msg, "type": "frame", "jpeg": base64.b64encode(jpeg).decode()}, default=str)
+            for c in watchers:
+                c.put("frame", text, device_id)
+        now = time.monotonic()
+        if others and now - self._meta_t.get(device_id, 0.0) >= META_INTERVAL:
+            self._meta_t[device_id] = now
+            text = json.dumps({**msg, "type": "frame_meta"}, default=str)
+            for c in others:
+                c.put("frame_meta", text, device_id)
+
     async def broadcast(self, msg: dict, device_id: int | None = None) -> None:
         self.publish(msg, device_id)
 
@@ -78,11 +114,14 @@ class DashboardHub:
         """Non-blocking, callable from sync code on the event loop thread."""
         if not self.clients:
             return
-        text = json.dumps(msg, default=str)
         kind = msg.get("type", "")
-        for c in list(self.clients.values()):
-            if c.wants(device_id):
-                c.put(kind, text, device_id)
+        targets = [c for c in self.clients.values()
+                   if c.wants(device_id) and (kind != "frame" or c.wants_frame(device_id))]
+        if not targets:
+            return  # nobody is watching: skip the JSON encoding of the frame
+        text = json.dumps(msg, default=str)
+        for c in targets:
+            c.put(kind, text, device_id)
 
     async def _sender(self, c: _Client) -> None:
         try:

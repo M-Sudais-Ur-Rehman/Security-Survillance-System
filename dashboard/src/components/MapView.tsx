@@ -1,5 +1,7 @@
 import { ReactNode, useEffect, useMemo } from "react";
 import L from "leaflet";
+import "leaflet/dist/leaflet.css";
+import "./map.css"; // dark theme overrides, after Leaflet's own styles
 import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, Popup, TileLayer, Tooltip, useMap } from "react-leaflet";
 import { Device, EventRow, Geofence, parseTs } from "@/lib/api";
 import { GpsPoint } from "@/lib/live";

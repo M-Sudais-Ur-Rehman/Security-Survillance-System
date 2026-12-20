@@ -23,7 +23,15 @@ export default defineConfig({
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        manualChunks: { react: ["react", "react-dom", "react-router-dom"], charts: ["recharts"], map: ["leaflet", "react-leaflet"] },
+        // Function form: the object form also moved small shared helpers (clsx) into the charts chunk, which
+        // made the 430 kB charting library part of the very first page load.
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (/node_modules\/(recharts|d3-|victory-vendor|lodash|recharts-scale|decimal\.js-light|eventemitter3|react-smooth|fast-equals|internmap|tiny-invariant)/.test(id)) return "charts";
+          if (/node_modules\/(leaflet|react-leaflet|@react-leaflet)/.test(id)) return "map";
+          if (/node_modules\/(react|react-dom|react-router|react-router-dom|@remix-run|scheduler|clsx|tailwind-merge)\//.test(id)) return "react";
+          return undefined;
+        },
       },
     },
   },

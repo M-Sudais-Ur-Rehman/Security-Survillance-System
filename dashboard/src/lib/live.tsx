@@ -74,6 +74,7 @@ export interface FallCheck { device_id: number; event_id: number; deadline_ts: n
 
 const MAX_IMU = 240;
 const MAX_GPS = 1000;
+const IMU_FLUSH_MS = 200;
 
 type Listener = () => void;
 class LiveStore {
@@ -178,15 +179,12 @@ class LiveStore {
         const win = (this.fpsWindow.get(id) || []).filter((t) => now - t < 3000);
         win.push(now);
         this.fpsWindow.set(id, win);
-        const prev = s.frameStats[id];
-        const actions = [...new Set((m.detections as DetectionMsg[]).map((d) => d.action).filter(Boolean))];
-        // Only publish stats ~2x/s to avoid re-rendering the overview on every frame.
-        if (!prev || now - prev.last > 500 || prev.recording !== m.recording || !!prev.labeling !== !!m.labeling) {
-          this.set({ frameStats: { ...s.frameStats, [id]: { people: m.detections.length, latency: m.latency_ms, recording: m.recording, fps: +(win.length / 3).toFixed(1), last: now, actions, labeling: m.labeling } } });
-        }
-        if (!s.online.has(id)) this.set({ online: new Set([...s.online, id]) });
+        this.frameMeta(m, +(win.length / 3).toFixed(1));
         break;
       }
+      case "frame_meta": // camera not shown on this page: counters only, no picture
+        if (!this.frameSubs.get(m.device_id)?.size) this.frameMeta(m, m.fps ?? 0);
+        break;
       case "device_status": {
         const online = new Set(s.online);
         if (m.online) online.add(m.device_id); else online.delete(m.device_id);
@@ -207,8 +205,7 @@ class LiveStore {
       }
       case "imu": {
         const { type: _t, device_id, ...rest } = m;
-        const p: ImuPoint = { t: Date.now(), ...rest } as ImuPoint;
-        this.set({ imu: { ...s.imu, [device_id]: [...(s.imu[device_id] || []), p].slice(-MAX_IMU) } });
+        this.pushImu(device_id, { t: Date.now(), ...rest } as ImuPoint);
         break;
       }
       case "event":
@@ -256,6 +253,45 @@ class LiveStore {
     }
   }
 
+  /** People / actions / recording state of a camera, published ~2x/s so the overview doesn't re-render per frame. */
+  private frameMeta(m: Record<string, any>, fps: number) { // eslint-disable-line @typescript-eslint/no-explicit-any
+    const s = this.state, id = m.device_id as number, now = performance.now();
+    const prev = s.frameStats[id];
+    if (!prev || now - prev.last > 500 || prev.recording !== m.recording || !!prev.labeling !== !!m.labeling) {
+      const actions = [...new Set((m.detections as DetectionMsg[]).map((d) => d.action).filter(Boolean))];
+      this.set({ frameStats: { ...s.frameStats, [id]: { people: m.detections.length, latency: m.latency_ms, recording: m.recording, fps, last: now, actions, labeling: m.labeling } } });
+    }
+    if (!s.online.has(id)) this.set({ online: new Set([...s.online, id]) });
+  }
+
+  /** Tell the server which cameras' video this tab shows, so it doesn't stream pictures nobody sees
+   *  (pages without video, a background tab). Debounced: tiles mount and unmount in bursts. */
+  private frameSyncTimer = 0;
+  private lastFrameSync = "";
+  syncFrames = () => {
+    clearTimeout(this.frameSyncTimer);
+    this.frameSyncTimer = window.setTimeout(() => {
+      const ids = document.hidden ? [] : [...this.frameSubs].filter(([, subs]) => subs.size > 0).map(([id]) => id).sort((a, b) => a - b);
+      const key = JSON.stringify(ids);
+      if (key !== this.lastFrameSync && this.send({ type: "frames", device_ids: ids })) this.lastFrameSync = key;
+    }, 120);
+  };
+
+  /** IMU arrives at 20-60 Hz per wearable; charts only need a few updates a second. */
+  private imuBuf: Record<number, ImuPoint[]> = {};
+  private imuTimer = 0;
+  private pushImu(id: number, p: ImuPoint) {
+    (this.imuBuf[id] ||= []).push(p);
+    if (this.imuTimer) return;
+    this.imuTimer = window.setTimeout(() => {
+      this.imuTimer = 0;
+      const imu = { ...this.state.imu };
+      for (const [k, pts] of Object.entries(this.imuBuf)) imu[+k] = [...(imu[+k] || []), ...pts].slice(-MAX_IMU);
+      this.imuBuf = {};
+      this.set({ imu });
+    }, IMU_FLUSH_MS);
+  }
+
   connect() {
     let closed = false;
     let timer: number;
@@ -264,7 +300,7 @@ class LiveStore {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const ws = new WebSocket(`${proto}://${location.host}/ws/dashboard?token=${getToken()}`);
       this.ws = ws;
-      ws.onopen = () => { backoff = 1000; this.set({ connected: true }); };
+      ws.onopen = () => { backoff = 1000; this.lastFrameSync = ""; this.set({ connected: true }); this.syncFrames(); };
       ws.onclose = () => {
         this.set({ connected: false });
         if (!closed) { timer = window.setTimeout(open, backoff); backoff = Math.min(backoff * 2, 15000); }
@@ -276,13 +312,15 @@ class LiveStore {
     this.loadRecentEvents();
     this.refreshCounts(0);
     const poll = window.setInterval(() => this.refreshCounts(0), 20000);
-    return () => { closed = true; clearTimeout(timer); clearInterval(poll); this.ws?.close(); };
+    document.addEventListener("visibilitychange", this.syncFrames);
+    return () => { closed = true; clearTimeout(timer); clearInterval(poll); document.removeEventListener("visibilitychange", this.syncFrames); this.ws?.close(); };
   }
 
   onFrame = (id: number, cb: (f: FrameMsg) => void) => {
     if (!this.frameSubs.has(id)) this.frameSubs.set(id, new Set());
     this.frameSubs.get(id)!.add(cb);
-    return () => { this.frameSubs.get(id)?.delete(cb); };
+    this.syncFrames();
+    return () => { this.frameSubs.get(id)?.delete(cb); this.syncFrames(); };
   };
   send = (msg: object) => { if (this.ws?.readyState === 1) { this.ws.send(JSON.stringify(msg)); return true; } return false; };
   markAlertsSeen = () => this.set({ unseenAlerts: 0 });

@@ -23,7 +23,6 @@ active recording survive a phone switching Wi-Fi or reloading the page.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import logging
 import threading
@@ -293,16 +292,18 @@ class DevicePipeline:
         self.loop.call_soon_threadsafe(apply)
 
     def _publish_frame(self, item: FrameItem, dets: list[dict], live: bool) -> None:
+        if not hub.clients:
+            return
         h, w = self.stats.height, self.stats.width
-        hub.publish({
-            "type": "frame", "device_id": self.device_id, "ts": item.t_recv, "seq": item.seq,
-            "jpeg": base64.b64encode(item.jpeg).decode(), "width": w, "height": h,
+        hub.publish_frame({
+            "device_id": self.device_id, "ts": item.t_recv, "seq": item.seq, "width": w, "height": h,
             "detections": dets, "det_age_ms": round((time.time() - self.last_det_ts) * 1000) if live and self.last_det_ts else 0,
             "recording": self.recorder.active,
             "labeling": self.labeling_status(),
             "models": self.model_versions(),
             "latency_ms": round(self.stats.latency_ms or 0),
-        }, self.device_id)
+            "fps": round(self.stats.fps_proc or self.stats.fps_in or 0, 1),
+        }, item.jpeg, self.device_id)
 
     async def on_gps(self, msg: dict) -> None:
         await self.sensors.on_gps(msg)  # Kalman filter, geofences, routes, loitering (app/ml/gps.py)
