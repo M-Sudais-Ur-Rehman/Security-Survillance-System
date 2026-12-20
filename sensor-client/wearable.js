@@ -68,7 +68,9 @@
       lastFix = { lat: c.latitude, lon: c.longitude };
       send({ type: "gps", lat: c.latitude, lon: c.longitude, accuracy: c.accuracy, speed: c.speed,
              heading: c.heading, altitude: c.altitude, t: p.timestamp });
-      setText("gps", `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} ±${Math.round(c.accuracy)}m`);
+      setText("gps", `${c.latitude.toFixed(5)}, ${c.longitude.toFixed(5)} ±${Math.round(c.accuracy)}m` +
+        (c.accuracy > 100 ? " (approximate)" : ""));
+      checkCoarse(c.accuracy);
     }, (err) => {
       setText("gps", err.message);
       if (err.code === 1) {
@@ -79,6 +81,25 @@
         sensorError("gps", "position unavailable", null);
       } // code 3 (timeout) is normal indoors; watchPosition keeps trying
     }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 15000 });
+  }
+
+  // A fix worse than ~100 m is not GPS: it comes from Wi-Fi / mobile network positioning (or the
+  // phone only allows "approximate" location) and is often off by a few hundred metres.
+  let coarseRun = 0, coarseWarned = false;
+  function checkCoarse(acc) {
+    coarseRun = acc > 100 ? coarseRun + 1 : 0;
+    if (coarseRun === 0 && coarseWarned) {
+      coarseWarned = false;
+      send({ type: "sensor_error", sensor: "gps", error: "" });
+      banner("GPS lock acquired.", 4000);
+    }
+    if (coarseRun < 5 || coarseWarned) return;
+    coarseWarned = true;
+    sensorError("gps", "approximate location ±" + Math.round(acc) + "m",
+      "Location is approximate (±" + Math.round(acc) + " m): the phone is using Wi-Fi or the mobile network, not GPS." +
+      (IS_IOS ? " Settings > Privacy > Location Services > Safari Websites: turn Precise Location on."
+              : " Settings > Location: turn on Google Location Accuracy and give the browser Precise location.") +
+      " Move near a window or outside for a GPS lock. Laptops have no GPS chip.");
   }
 
   // ---------- battery ----------

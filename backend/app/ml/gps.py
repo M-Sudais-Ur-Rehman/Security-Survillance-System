@@ -33,7 +33,9 @@ class GpsConfig:
     speed_limit_mps: float = 0.0  # 0 = disabled
     gps_lost_seconds: float = 60.0
     zone_confirm_fixes: int = 2  # debounce for zone/route transitions
-    max_jump_resets: int = 3  # consecutive rejected fixes before the filter re-initialises
+    max_jump_resets: int = 3  # consistent rejected fixes before the filter re-initialises
+    coarse_hold_s: float = 30.0  # after a good fix, ignore coarse (network / Wi-Fi) fixes for this long
+    reject_window_s: float = 15.0  # rejected fixes older than this no longer count towards a re-init
 
 
 @dataclass
@@ -70,12 +72,14 @@ class GpsState:
     zones: list[int] = field(default_factory=list)
     accepted: bool = True
     route_offset_m: float | None = None
+    fix_accuracy: float | None = None  # accuracy the phone reported for this fix
 
     def to_msg(self) -> dict:
         return {"lat": round(self.lat, 7), "lon": round(self.lon, 7), "raw_lat": self.raw_lat,
                 "raw_lon": self.raw_lon, "accuracy": round(self.accuracy, 1), "speed": round(self.speed, 2),
                 "heading": None if self.heading is None else round(self.heading, 1), "altitude": self.altitude,
-                "t": int(self.t * 1000), "moving": self.moving, "zones": self.zones,
+                "t": int(self.t * 1000), "moving": self.moving, "zones": self.zones, "accepted": self.accepted,
+                "fix_accuracy": None if self.fix_accuracy is None else round(self.fix_accuracy, 1),
                 "route_offset_m": None if self.route_offset_m is None else round(self.route_offset_m, 1)}
 
 
@@ -124,6 +128,10 @@ class GpsAnalyzer:
         self.frame: LocalFrame | None = None
         self.kf = KalmanCV(self.cfg.process_accel)
         self.rejects = 0
+        self.rejected: deque[tuple[float, float, float, float]] = deque(maxlen=20)  # t, x, y, acc
+        self.quality_m = 0.0  # typical accuracy of the fixes the current estimate is built from
+        self.last_good_t: float | None = None  # last accepted fix within max_accuracy_m
+        self.last_accept_t: float | None = None
         self.state: GpsState | None = None
         self.last_fix_t: float | None = None
         self.lost_reported = False
@@ -192,28 +200,7 @@ class GpsAnalyzer:
         if self.frame is None:
             self.frame = LocalFrame(lat, lon)
         x, y = self.frame.to_xy(lat, lon)
-        accepted = True
-        if self.kf.x is None:
-            self.kf.reset(x, y, t, acc)
-        else:
-            self.kf.predict(t)
-            yv, S, d2 = self.kf.innovation(x, y, acc_eff)
-            if d2 > CHI2_2DOF_999 and acc <= self.cfg.max_accuracy_m:
-                self.rejects += 1
-                accepted = False
-                if self.rejects >= self.cfg.max_jump_resets and not still:  # consistently elsewhere: we moved
-                    self.kf.reset(x, y, t, acc)
-                    self.rejects = 0
-                    accepted = True
-            elif acc > self.cfg.max_accuracy_m * 2:
-                accepted = False  # useless fix, keep the prediction
-            else:
-                self.rejects = 0
-                self.kf.update(yv, S)
-            if still:  # zero-velocity update
-                self.kf.x[2:] = 0.0
-                self.kf.P[2:, 2:] = np.eye(2) * 0.05
-                self.kf.P[0:2, 2:] = self.kf.P[2:, 0:2] = 0.0
+        accepted = self._filter(x, y, t, acc, acc_eff, still)
 
         fx, fy, vx, vy = self.kf.x
         speed = math.hypot(vx, vy)
@@ -228,16 +215,87 @@ class GpsAnalyzer:
             self.odometer_m += math.hypot(fx - px, fy - py) if speed > self.cfg.moving_speed else 0.0
         self.recent.append((t, fx, fy))
 
-        st = GpsState(lat=flat, lon=flon, raw_lat=lat, raw_lon=lon, accuracy=acc, speed=speed, heading=heading,
-                      altitude=msg.get("altitude"), t=t, moving=speed > self.cfg.moving_speed, accepted=accepted)
+        # accuracy of the position we publish: the fix's own when it was used, else the estimate's
+        est_acc = acc if accepted else max(3.0, min(self.quality_m or acc, acc))
+        st = GpsState(lat=flat, lon=flon, raw_lat=lat, raw_lon=lon, accuracy=est_acc, speed=speed, heading=heading,
+                      altitude=msg.get("altitude"), t=t, moving=speed > self.cfg.moving_speed, accepted=accepted,
+                      fix_accuracy=acc)
         self.state = st
-        if acc <= self.cfg.max_accuracy_m:
+        if est_acc <= self.cfg.max_accuracy_m:
             events += self._zones(st)
             events += self._loiter(st, fx, fy)
             events += self._route(st)
             events += self._speed(st)
         st.zones = [zid for zid, (inside, *_r) in self.zone_state.items() if inside]
         return st, events
+
+    def _reset(self, x: float, y: float, t: float, acc: float) -> None:
+        self.kf.reset(x, y, t, acc)
+        self.rejects = 0
+        self.rejected.clear()
+        self.quality_m = acc
+        self._accepted(t, acc)
+
+    def _accepted(self, t: float, acc: float) -> None:
+        self.last_accept_t = t
+        if acc <= self.cfg.max_accuracy_m:
+            self.last_good_t = t
+
+    def _filter(self, x: float, y: float, t: float, acc: float, acc_eff: float, still: bool) -> bool:
+        """Feed one fix (local metres) to the Kalman filter. Returns whether it was used.
+
+        Phones first report coarse network / Wi-Fi positions (often biased by a few hundred metres)
+        and only later a real GPS lock, and they keep mixing the two indoors. So:
+          * coarse fixes (> max_accuracy_m) are ignored while a good fix was seen recently;
+          * a run of rejected fixes that agree with each other re-initialises the filter when they
+            come from a clearly better source than the current estimate (even while the wearer is
+            still: otherwise a phone lying on a desk stays locked on its first Wi-Fi fix forever),
+            when the device is moving, or when nothing has been accepted for a while."""
+        cfg = self.cfg
+        if self.kf.x is None:
+            self._reset(x, y, t, acc)
+            return True
+        self.kf.predict(t)
+        coarse = acc > cfg.max_accuracy_m
+        if coarse and self.last_good_t is not None and t - self.last_good_t < cfg.coarse_hold_s:
+            return False  # a GPS-grade fix is available: network fixes would only pull us off
+        if acc > cfg.max_accuracy_m * 2 and acc > self.quality_m * 1.5:
+            return False  # useless fix, keep the prediction
+        yv, S, d2 = self.kf.innovation(x, y, acc_eff)
+        if d2 <= CHI2_2DOF_999:
+            self.kf.update(yv, S)
+            self.rejects = 0
+            self.quality_m = 0.8 * self.quality_m + 0.2 * acc
+            # a comparable fix agrees with the estimate: earlier rejects of that quality were outliers
+            if self.rejected:
+                self.rejected = deque((r for r in self.rejected if r[3] < acc / 1.5), maxlen=20)
+            self._accepted(t, acc)
+            self._zupt(still)
+            return True
+        # outlier: remember it and see whether the rejected fixes now tell a consistent story
+        self.rejects += 1
+        self.rejected.append((t, x, y, acc))
+        while self.rejected and t - self.rejected[0][0] > cfg.reject_window_s:
+            self.rejected.popleft()
+        run = [r for r in self.rejected
+               if math.hypot(r[1] - x, r[2] - y) <= 2 * max(r[3], acc) + 10]
+        if len(run) >= cfg.max_jump_resets:
+            run_acc = float(np.median([r[3] for r in run]))
+            better = run_acc <= 0.5 * self.quality_m
+            similar = run_acc <= 2.0 * self.quality_m
+            starved = self.last_accept_t is None or t - self.last_accept_t > cfg.coarse_hold_s
+            if better or (similar and not still) or starved:
+                self._reset(x, y, t, acc)
+                self._zupt(still)
+                return True
+        self._zupt(still)
+        return False
+
+    def _zupt(self, still: bool) -> None:
+        if still:  # zero-velocity update
+            self.kf.x[2:] = 0.0
+            self.kf.P[2:, 2:] = np.eye(2) * 0.05
+            self.kf.P[0:2, 2:] = self.kf.P[2:, 0:2] = 0.0
 
     def tick(self, now: float) -> list[DetectedEvent]:
         """Call periodically (e.g. every few seconds) to detect GPS loss and zone dwell without new fixes."""
