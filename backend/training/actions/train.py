@@ -109,8 +109,12 @@ def is_val_group(groups: np.ndarray, frac: float = 0.1, labels: np.ndarray | Non
 
 
 def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Generator,
-           caps: dict[str, int] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Indices of the train, validation and test windows (train capped per class, val/test complete)."""
+           caps: dict[str, int] | None = None, prefer: list[str] | None = None
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Indices of the train, validation and test windows (train capped per class, val/test complete).
+
+    A capped class keeps every window of the `prefer` sources first and fills the rest of its cap at random:
+    a small real-camera source (CHAD, our own clips) would otherwise be diluted to a few percent by NTU."""
     keep = np.isin(data["label"], classes)
     in_train = keep & (data["split"] == "train")
     val_grp = is_val_group(data["group"], labels=np.where(keep & (data["split"] == "train"), data["label"], ""))
@@ -122,7 +126,12 @@ def select(data: dict, classes: list[str], max_per_class: int, rng: np.random.Ge
         for c in classes:
             idx = tr[data["label"][tr] == c]
             cap = (caps or {}).get(c, max_per_class)
-            out.append(rng.choice(idx, cap, replace=False) if len(idx) > cap else idx)
+            if len(idx) <= cap:
+                out.append(idx)
+                continue
+            fav = idx[np.isin(data["source"][idx], prefer or [])][:cap]
+            rest = np.setdiff1d(idx, fav)
+            out.append(np.concatenate([fav, rng.choice(rest, cap - len(fav), replace=False)]))
         tr = np.sort(np.concatenate(out))
     return tr, va, te
 
@@ -168,7 +177,8 @@ def predict(model, X: np.ndarray, idx: np.ndarray, dev, num_person: int, bs: int
 def train_once(data: dict, classes: list[str], args, out: Path, dev, round_no: int) -> tuple[dict, dict]:
     rng = np.random.default_rng(args.seed)
     caps = {k: int(v) for k, v in (c.split("=", 1) for c in args.cap.split(",") if "=" in c)}
-    tr, va, te = select(data, classes, args.max_per_class, rng, caps)
+    prefer = [x for x in getattr(args, "prefer", "").split(",") if x]
+    tr, va, te = select(data, classes, args.max_per_class, rng, caps, prefer)
     if len(va) < 50:  # tiny datasets: fall back to validating on the test split (reported as such)
         va = te
     lab = {c: i for i, c in enumerate(classes)}
@@ -298,6 +308,7 @@ def main() -> None:
     ap.add_argument("--task", default="action", choices=["action", "interaction"])
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--sources", default="", help="comma list of cache names (default: all for the task)")
+    ap.add_argument("--prefer", default="", help="sources kept whole when a class is capped, e.g. 'chad,local'")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--device", default="auto", help="auto | directml | rocm | cuda | cpu")
     ap.add_argument("--width", default="base", choices=sorted(WIDTHS))
