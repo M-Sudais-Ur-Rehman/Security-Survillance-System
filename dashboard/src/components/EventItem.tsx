@@ -20,12 +20,12 @@ export default function EventItem({ e, deviceName, onClick, selected, compact }:
     <button onClick={onClick}
       className={cn("group flex w-full items-start gap-3 rounded-lg border px-3 py-2.5 text-left transition",
         selected ? "border-brand/40 bg-brand/5" : "border-transparent hover:border-line hover:bg-white/[.025]",
-        e.alert && !e.acknowledged_at && "bg-red-500/[.04]")}>
+        e.alert && !e.acknowledged_at && e.severity === "critical" && "bg-rose-500/[.04]")}>
       <div className={cn("mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg", s.bg, s.text)}><Icon size={16} /></div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-slate-100">{describe(e)}</span>
-          {e.alert && !e.acknowledged_at && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-500" />}
+          {e.alert && !e.acknowledged_at && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-sky-400" />}
         </div>
         <div className="mt-0.5 truncate text-xs text-slate-500">
           {deviceName ?? `Device ${e.device_id}`} · {titleCase(e.category)}

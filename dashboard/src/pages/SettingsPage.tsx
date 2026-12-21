@@ -56,7 +56,7 @@ export default function SettingsPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field label="Live wall layout"><Select value={prefs.gridColumns} onChange={(e) => setPrefs({ gridColumns: +e.target.value as 0 })}><option value={0}>Auto</option><option value={1}>1 × 1</option><option value={2}>2 × 2</option><option value={3}>3 × 3</option><option value={4}>4 × 4</option></Select></Field>
-              <Field label="Map style"><Select value={prefs.mapTiles} onChange={(e) => setPrefs({ mapTiles: e.target.value as "dark" })}><option value="dark">Dark</option><option value="streets">Streets</option><option value="satellite">Satellite</option></Select></Field>
+              <Field label="Map style"><Select value={prefs.mapTiles === "dark" ? "light" : prefs.mapTiles} onChange={(e) => setPrefs({ mapTiles: e.target.value as "light" })}><option value="light">Plain (follows theme)</option><option value="streets">Streets</option><option value="satellite">Satellite</option></Select></Field>
             </div>
           </div>
         </Card>
