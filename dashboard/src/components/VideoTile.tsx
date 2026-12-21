@@ -13,7 +13,7 @@ import { Badge, Menu, MenuItem, MenuSep, StatusDot } from "./ui";
 /** Most recent open alert on this camera if it is younger than `ms` (drives the alarm flash). */
 function useRecentAlert(deviceId: number, ms = 15000) {
   const events = useLive((s) => s.events);
-  const latest = useMemo(() => events.find((e) => e.device_id === deviceId && e.alert && !e.acknowledged_at), [events, deviceId]);
+  const latest = useMemo(() => events.find((e) => e.device_id === deviceId && e.alert && !e.acknowledged_at && (e.severity === "high" || e.severity === "critical")), [events, deviceId]);
   const [, force] = useState(0);
   const age = latest ? Date.now() - parseTs(latest.ts).getTime() : Infinity;
   useEffect(() => { if (age < ms) { const t = setTimeout(() => force((n) => n + 1), ms - age + 50); return () => clearTimeout(t); } }, [age, ms]);
@@ -21,8 +21,9 @@ function useRecentAlert(deviceId: number, ms = 15000) {
 }
 
 const SKELETON = [[5, 6], [5, 7], [7, 9], [6, 8], [8, 10], [5, 11], [6, 12], [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [0, 1], [0, 2], [1, 3], [2, 4]];
-const DANGER_ACTIONS = new Set(["falling", "fall", "lying", "punching", "kicking", "fighting", "pushing", "hands_up", "climbing"]);
-const WARN_ACTIONS = new Set(["running", "loitering", "jumping"]);
+// Only real incidents get a warning colour; everyday activity (walking, sitting, lying, running...) stays neutral.
+const DANGER_ACTIONS = new Set(["falling", "fall", "punching", "kicking", "fighting", "pushing"]);
+const WARN_ACTIONS = new Set(["climbing", "hands_up"]);
 
 function drawBracket(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number) {
   const l = Math.max(8, Math.min(22, (x2 - x1) * 0.18));
@@ -44,7 +45,7 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
   for (const d of f.detections) {
     const x1 = d.bbox[0] * f.width, y1 = d.bbox[1] * f.height, x2 = d.bbox[2] * f.width, y2 = d.bbox[3] * f.height;
     const act = (d.action || "").toLowerCase();
-    const color = d.person_id ? "#fbbf24" : DANGER_ACTIONS.has(act) ? "#ef4444" : WARN_ACTIONS.has(act) ? "#fb923c" : "#22d3ee";
+    const color = DANGER_ACTIONS.has(act) ? "#fb7185" : WARN_ACTIONS.has(act) ? "#fbbf24" : d.person_id ? "#a7f3d0" : "#7dd3fc";
     if (opts.skeleton && d.keypoints) {
       ctx.strokeStyle = "rgba(167,139,250,.9)"; ctx.lineWidth = 2 * scale;
       for (const [a, b] of SKELETON) {
@@ -185,15 +186,15 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
   const hstate = health?.state;
 
   return (
-    <div ref={wrap} className={cn("group relative overflow-hidden rounded-xl border bg-black transition-shadow", alarm ? "border-red-500 animate-alarm-flash" : recording ? "border-red-500/60 shadow-danger" : "border-line hover:border-line-strong", className)}>
+    <div ref={wrap} className={cn("theme-dark group relative overflow-hidden rounded-xl border bg-black transition-shadow", alarm ? (alarm.severity === "critical" ? "border-rose-400/80 animate-alarm-flash" : "border-amber-400/60") : recording ? "border-rose-400/50" : "border-line hover:border-line-strong", className)}>
       <div ref={wrapInner} className={cn("relative aspect-video w-full overflow-hidden", zoom.k > 1 && "cursor-grab active:cursor-grabbing")}
         onWheel={onWheel} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={() => (drag.current = null)} onDoubleClick={() => zoomable && zoomAt(zoom.k > 1 ? 1 : 2.5)}>
         <canvas ref={canvas} className={cn("absolute inset-0 h-full w-full object-contain transition-transform duration-150 ease-out", !hasFrame && "opacity-0")}
           style={zoom.k > 1 ? { transform: `translate(${zoom.x * 100}%, ${zoom.y * 100}%) scale(${zoom.k})` } : undefined} />
         {alarm && (
           <button onClick={(e) => { e.stopPropagation(); nav(`/alerts?event=${alarm.id}`); }}
-            className="absolute inset-x-0 top-9 z-10 mx-auto flex w-max max-w-[90%] items-center gap-2 rounded-full bg-red-600/90 px-3 py-1 text-xs font-bold uppercase tracking-wider text-white shadow-danger backdrop-blur animate-pop-in">
-            <ShieldAlert size={13} className="animate-pulse" /> {titleCase(alarm.type)} · {alarm.severity}
+            className={cn("absolute inset-x-0 top-9 z-10 mx-auto flex w-max max-w-[90%] items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold tracking-wide text-white backdrop-blur animate-pop-in", alarm.severity === "critical" ? "bg-rose-600/85" : "bg-amber-600/85")}>
+            <ShieldAlert size={13} /> {titleCase(alarm.type)} · {alarm.severity}
           </button>
         )}
         {zoom.k > 1 && (
@@ -215,7 +216,7 @@ export default function VideoTile({ deviceId, name, className, onExpand, compact
         <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-2 bg-gradient-to-b from-black/80 to-transparent px-3 pb-6 pt-2">
           <span className="h-2 w-2 rounded-full" style={{ background: color }} />
           <span className="truncate text-sm font-semibold text-white drop-shadow">{name}</span>
-          {live && <span className="rounded bg-red-600 px-1.5 text-[10px] font-bold tracking-wider text-white">LIVE</span>}
+          {live && <span className="flex items-center gap-1 rounded bg-black/50 px-1.5 text-[10px] font-semibold tracking-wider text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />LIVE</span>}
           {recording && <span className="flex items-center gap-1 rounded bg-black/60 px-1.5 text-[10px] font-bold text-red-400"><Circle size={8} fill="currentColor" className="animate-pulse" /> REC</span>}
           {stats?.labeling && stats.labeling.state !== "done" && (
             <span className="rounded bg-violet-600/90 px-1.5 text-[10px] font-bold text-white">

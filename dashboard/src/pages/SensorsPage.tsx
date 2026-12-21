@@ -12,7 +12,7 @@ import { Button, Card, CardHeader, EmptyState, Field, PageHeader, Select, Status
 import ImuChart, { AxisChart } from "@/components/ImuChart";
 
 type Ext = ImuPoint & { activity?: string; activity_conf?: number; probs?: Record<string, number>; posture?: string; cadence_spm?: number; model?: string };
-const DANGER = new Set(["fall", "falling", "lying"]);
+const DANGER = new Set(["fall", "falling"]); // only a fall is highlighted; lying down is a normal activity
 const tooltipStyle = { background: "#0f172a", border: "1px solid #1e293b", borderRadius: 8, fontSize: 12 };
 
 function Tilt({ o }: { o?: { alpha: number; beta: number; gamma: number } }) {
@@ -155,9 +155,9 @@ function DevicePanel({ id }: { id: number }) {
     <div className="space-y-5">
       <WearerStrip id={id} />
       <div className="grid gap-5 xl:grid-cols-3">
-        <Card className={cn("relative overflow-hidden p-5", DANGER.has(activity) && "border-red-500/50 shadow-danger")}>
+        <Card className={cn("relative overflow-hidden p-5", DANGER.has(activity) && "border-rose-500/40")}>
           <div className="text-xs uppercase tracking-wider text-slate-400">Current activity</div>
-          <div className={cn("mt-2 text-3xl font-semibold", DANGER.has(activity) ? "text-red-300" : "text-white")}>{online ? titleCase(activity) : "Offline"}</div>
+          <div className={cn("mt-2 text-3xl font-semibold", DANGER.has(activity) ? "text-rose-300" : "text-white")}>{online ? titleCase(activity) : "Offline"}</div>
           <div className="mt-1 text-sm text-slate-400">
             {last?.activity_conf != null && `${Math.round(last.activity_conf * 100)}% confidence · `}
             {last?.posture && `posture ${last.posture} · `}{last?.model ? `${last.model} model` : "heuristic"}
@@ -166,7 +166,7 @@ function DevicePanel({ id }: { id: number }) {
             {probs.map(([k, v]) => (
               <div key={k} className="flex items-center gap-2 text-xs">
                 <span className="w-20 truncate text-slate-400">{titleCase(k)}</span>
-                <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-800"><div className={cn("h-full rounded", DANGER.has(k) ? "bg-red-400" : "bg-brand")} style={{ width: `${v * 100}%` }} /></div>
+                <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-800"><div className={cn("h-full rounded", DANGER.has(k) ? "bg-rose-400" : "bg-brand")} style={{ width: `${v * 100}%` }} /></div>
                 <span className="w-9 text-right font-mono text-slate-400">{Math.round(v * 100)}%</span>
               </div>
             ))}
@@ -207,7 +207,7 @@ function DevicePanel({ id }: { id: number }) {
             {timeline.length === 0 && <div className="py-6 text-center text-sm text-slate-500">No data yet.</div>}
             {timeline.map((s, i) => (
               <div key={i} className="flex items-center gap-3 border-l border-line py-1.5 pl-3">
-                <span className={cn("-ml-[17px] h-2 w-2 rounded-full", DANGER.has(s.state) ? "bg-red-500" : "bg-brand")} />
+                <span className={cn("-ml-[17px] h-2 w-2 rounded-full", DANGER.has(s.state) ? "bg-rose-400" : "bg-brand")} />
                 <span className="flex-1 text-sm text-slate-200">{titleCase(s.state)}</span>
                 <span className="font-mono text-[11px] text-slate-500">{new Date(s.t).toLocaleTimeString([], { hour12: false })}</span>
               </div>
@@ -246,7 +246,7 @@ export default function SensorsPage() {
                     <StatusDot online={online.has(d.id)} />
                     <span className="h-2 w-2 rounded-full" style={{ background: deviceColor(d.id) }} />
                     <span className="flex-1 truncate text-sm font-medium text-white">{d.name}</span>
-                    <span className={cn("text-xs", act && DANGER.has(act) ? "text-red-300" : "text-slate-400")}>{online.has(d.id) && act ? titleCase(act) : online.has(d.id) ? "—" : "offline"}</span>
+                    <span className={cn("text-xs", act && DANGER.has(act) ? "text-rose-300" : "text-slate-400")}>{online.has(d.id) && act ? titleCase(act) : online.has(d.id) ? "—" : "offline"}</span>
                   </div>
                   <div className="-mx-1 mt-1"><ImuChart deviceId={d.id} height={48} /></div>
                 </button>

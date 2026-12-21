@@ -39,7 +39,7 @@ export async function bulk(store: Store, ids: number[], action: "ack" | "assign"
 }
 
 export const STATUS_STYLE: Record<CaseStatus, { label: string; cls: string; dot: string }> = {
-  new: { label: "New", cls: "bg-red-500/10 text-red-300 ring-red-500/30", dot: "bg-red-400 animate-pulse" },
+  new: { label: "New", cls: "bg-sky-500/10 text-sky-300 ring-sky-500/25", dot: "bg-sky-400" },
   acknowledged: { label: "Acknowledged", cls: "bg-amber-500/10 text-amber-300 ring-amber-500/30", dot: "bg-amber-400" },
   investigating: { label: "Investigating", cls: "bg-violet-500/10 text-violet-300 ring-violet-500/30", dot: "bg-violet-400" },
   resolved: { label: "Resolved", cls: "bg-emerald-500/10 text-emerald-300 ring-emerald-500/30", dot: "bg-emerald-400" },
@@ -48,7 +48,9 @@ export const STATUS_STYLE: Record<CaseStatus, { label: string; cls: string; dot:
 /** "Threat level" for the overview gauge, from the active alert queue. */
 export function threatLevel(c: QueueCounts | null) {
   const s = c?.by_severity ?? {};
-  const score = Math.min(100, (s.critical ?? 0) * 30 + (s.high ?? 0) * 12 + (s.medium ?? 0) * 4 + (s.low ?? 0) * 1 + (c?.unacknowledged ?? 0) * 2);
-  const level = score >= 75 ? { name: "SEVERE", color: "#ef4444" } : score >= 45 ? { name: "HIGH", color: "#fb923c" } : score >= 15 ? { name: "ELEVATED", color: "#fbbf24" } : { name: "NORMAL", color: "#34d399" };
+  // Open critical alerts drive the level; a backlog of low/medium events alone never reads as "critical".
+  const crit = s.critical ?? 0, high = s.high ?? 0, med = s.medium ?? 0;
+  const score = Math.round(Math.min(100, crit * 20 + Math.min(40, high * 4) + Math.min(15, med)));
+  const level = score >= 80 ? { name: "HIGH", color: "#f43f5e" } : score >= 45 ? { name: "ELEVATED", color: "#f59e0b" } : score >= 15 ? { name: "GUARDED", color: "#38bdf8" } : { name: "NORMAL", color: "#10b981" };
   return { score, ...level };
 }

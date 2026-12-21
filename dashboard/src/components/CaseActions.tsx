@@ -99,7 +99,7 @@ export function EscalateMenu({ ev, size = "sm" }: { ev: EventRow; size?: "sm" | 
         <>
           <MenuLabel>Raise severity and re-notify</MenuLabel>
           {SEVERITIES.slice(cur + 1).map((s) => (
-            <MenuItem key={s} icon={<ShieldAlert size={14} className={s === "critical" ? "text-red-400" : s === "high" ? "text-orange-400" : "text-amber-400"} />}
+            <MenuItem key={s} icon={<ShieldAlert size={14} className={s === "critical" ? "text-rose-400" : s === "high" ? "text-amber-400" : "text-sky-400"} />}
               hint={s === "critical" ? "Pages every on-call channel" : undefined} onClick={() => { close(); escalate(store, ev, s); }}>{titleCase(s)}</MenuItem>
           ))}
           {cur >= SEVERITIES.length - 1 && <div className="px-3 py-2 text-xs text-slate-500">Already critical.</div>}

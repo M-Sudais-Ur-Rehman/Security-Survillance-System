@@ -82,8 +82,8 @@ function Age({ ts }: { ts: string }) {
   const sec = Math.max(0, (now - parseTs(ts).getTime()) / 1000);
   const late = sec > SLA_SECONDS;
   return (
-    <span title={`Waiting ${fmtDuration(sec)} · target ${SLA_SECONDS / 60} min`} className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]", late ? "bg-red-500/15 text-red-300" : "bg-slate-800 text-slate-300")}>
-      <Timer size={11} className={late ? "animate-pulse" : ""} />{fmtDuration(sec)}
+    <span title={`Waiting ${fmtDuration(sec)} · target ${SLA_SECONDS / 60} min`} className={cn("inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[11px]", late ? "bg-amber-500/10 text-amber-300" : "bg-slate-800 text-slate-300")}>
+      <Timer size={11} />{fmtDuration(sec)}
     </span>
   );
 }
@@ -114,7 +114,7 @@ const AlertRow = memo(function AlertRow({ e, deviceName, isCursor, isOpen, check
         ? <input type="checkbox" aria-label={`Select ${e.type} alert`} checked={checked} onChange={() => actions.toggle(e.id)} className="h-4 w-4 accent-cyan-400" />
         : <span className="w-4" />}
       <span className="hidden w-16 font-mono text-xs text-slate-500 sm:inline">{parseTs(e.ts).toLocaleTimeString([], { hour12: false })}</span>
-      <div className={cn("hidden h-9 w-9 shrink-0 place-items-center rounded-lg sm:grid", s.bg, s.text, e.severity === "critical" && st === "new" && "animate-pulse")}><Icon size={16} /></div>
+      <div className={cn("hidden h-9 w-9 shrink-0 place-items-center rounded-lg sm:grid", s.bg, s.text)}><Icon size={16} /></div>
       <button onClick={() => actions.open(e.id)} className="min-w-0 flex-1 text-left">
         <div className="flex items-center gap-2">
           <span className="truncate text-sm font-medium text-slate-100">{describe(e)}</span>
@@ -304,7 +304,7 @@ export default function AlertsPage() {
         </>} />
 
       <div className="-mx-4 mb-4 flex snap-x gap-3 overflow-x-auto px-4 pb-1 md:mx-0 md:grid md:grid-cols-3 md:overflow-visible md:px-0 md:pb-0 xl:grid-cols-5 [&>*]:min-w-[168px] [&>*]:snap-start">
-        <QueueTile label="Needs action" value={counts?.unacknowledged} icon={<Siren size={13} />} tone="bg-red-500/15 text-red-300" active={queue === "new"} onClick={() => switchQueue("new")}
+        <QueueTile label="Needs action" value={counts?.unacknowledged} icon={<Siren size={13} />} tone="bg-sky-500/10 text-sky-300" active={queue === "new"} onClick={() => switchQueue("new")}
           sub={counts?.oldest_unacknowledged ? <>oldest waiting {timeAgo(counts.oldest_unacknowledged).replace(" ago", "")}</> : "queue is clear"} />
         <QueueTile label="In progress" value={counts ? counts.active - counts.unacknowledged : null} icon={<Clock3 size={13} />} tone="bg-violet-500/15 text-violet-300" active={queue === "progress"} onClick={() => switchQueue("progress")} sub={`${counts?.investigating ?? 0} under investigation`} />
         <QueueTile label="Assigned to me" value={counts?.mine} icon={<UserCheck size={13} />} tone="bg-sky-500/15 text-sky-300" active={queue === "mine"} onClick={() => switchQueue("mine")} sub={`${counts?.unassigned ?? 0} unassigned in total`} />

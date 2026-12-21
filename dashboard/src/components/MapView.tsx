@@ -9,6 +9,7 @@ import { usePrefs } from "@/lib/prefs";
 import { deviceColor, sevStyle, titleCase } from "@/lib/utils";
 
 export const TILES = {
+  light: { url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", attr: "&copy; OpenStreetMap &copy; CARTO" },
   dark: { url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", attr: "&copy; OpenStreetMap &copy; CARTO" },
   streets: { url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "&copy; OpenStreetMap contributors" },
   satellite: { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}", attr: "Tiles &copy; Esri" },
@@ -53,7 +54,10 @@ export default function MapView({
   trails?: boolean; children?: ReactNode; className?: string; fit?: boolean; onDeviceClick?: (d: Device) => void; heading?: boolean;
 }) {
   const [prefs] = usePrefs();
-  const tile = TILES[prefs.mapTiles] ?? TILES.dark;
+  // "Plain" basemap follows the app theme (light tiles on the light theme, dark tiles on the dark one).
+  const plain = prefs.mapTiles === "light" || prefs.mapTiles === "dark" || !TILES[prefs.mapTiles];
+  const tileKey = plain ? (prefs.theme === "dark" ? "dark" : "light") : prefs.mapTiles;
+  const tile = TILES[tileKey];
   const positions = useMemo(() => devices.map((d) => {
     const trail = gps[d.id] || [];
     const last = trail[trail.length - 1];
@@ -66,7 +70,7 @@ export default function MapView({
 
   return (
     <MapContainer center={center} zoom={firstEvent && !fitPts.length ? 18 : 16} className={className} style={{ height: "100%", width: "100%" }} zoomControl>
-      <TileLayer key={prefs.mapTiles} url={tile.url} attribution={tile.attr} maxZoom={20} />
+      <TileLayer key={tileKey} url={tile.url} attribution={tile.attr} maxZoom={20} />
       {fit && <FitTo points={fitPts} />}
       {fences.map((f) => {
         const color = f.mode === "inside" ? "#ef4444" : "#fbbf24";

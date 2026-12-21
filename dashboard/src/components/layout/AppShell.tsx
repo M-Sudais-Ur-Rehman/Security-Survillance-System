@@ -1,6 +1,6 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { Bell, ChevronsLeft, ChevronsRight, LogOut, Menu, Search, ShieldHalf, Volume2, VolumeX, Wifi, WifiOff, X } from "lucide-react";
+import { Bell, ChevronsLeft, ChevronsRight, LogOut, Menu, Moon, Search, ShieldHalf, Sun, Volume2, VolumeX, Wifi, WifiOff, X } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useLive, useLiveStore } from "@/lib/live";
 import { loadPrefsFromServer, Prefs, startPrefsSync, usePrefs } from "@/lib/prefs";
@@ -34,9 +34,9 @@ function AlertBell() {
   return (
     <div className="relative">
       <button aria-label={`Alerts${unseen ? `, ${unseen} new` : ""}`} aria-expanded={open} onClick={() => { setOpen(!open); store.markAlertsSeen(); }}
-        className={cn("relative grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5", unseen > 0 && "border-red-500/40 text-red-300")}>
-        <Bell size={17} className={unseen > 0 ? "animate-[wiggle_1s_ease-in-out_infinite]" : ""} />
-        {unseen > 0 && <span className="absolute -right-1 -top-1 min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] font-bold leading-[18px] text-white">{unseen > 99 ? "99+" : unseen}</span>}
+        className={cn("relative grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5", unseen > 0 && "text-slate-100")}>
+        <Bell size={17} />
+        {unseen > 0 && <span className="absolute -right-1 -top-1 min-w-[18px] rounded-full bg-brand-600 px-1 text-center text-[10px] font-bold leading-[18px] text-white">{unseen > 99 ? "99+" : unseen}</span>}
       </button>
       {open && (
         <>
@@ -114,7 +114,7 @@ function Sidebar({ collapsed, setCollapsed, mobileOpen, closeMobile }: { collaps
                         <i.icon size={18} className={isActive ? "text-brand" : ""} />
                         {!collapsed && <span className="flex-1">{i.label}</span>}
                         {i.to === "/alerts" && openAlerts > 0 && (
-                          <span key={openAlerts} className={cn("rounded-full bg-red-500 px-1.5 text-[10px] font-bold leading-[18px] text-white shadow-[0_0_12px_-2px_rgba(239,68,68,.8)] animate-pop-in", collapsed && "absolute right-1 top-0.5")}>{openAlerts > 999 ? "999+" : openAlerts}</span>
+                          <span key={openAlerts} className={cn("rounded-full bg-slate-500/15 px-1.5 text-[10px] font-semibold leading-[18px] text-slate-300", collapsed && "absolute right-1 top-0.5")}>{openAlerts > 999 ? "999+" : openAlerts}</span>
                         )}
                         {i.to === "/devices" && !collapsed && <span className="text-[11px] text-slate-500">{online.size}/{devices.length}</span>}
                       </>
@@ -202,6 +202,10 @@ export default function AppShell({ children }: { children: ReactNode }) {
             <button onClick={() => setPrefs({ sound: !prefs.sound })} title={prefs.sound ? "Mute alarms" : "Unmute alarms"} aria-label={prefs.sound ? "Mute alarms" : "Unmute alarms"} aria-pressed={!prefs.sound}
               className="grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5">
               {prefs.sound ? <Volume2 size={17} /> : <VolumeX size={17} className="text-slate-500" />}
+            </button>
+            <button onClick={() => setPrefs({ theme: prefs.theme === "dark" ? "light" : "dark" })} title={prefs.theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              aria-label={prefs.theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} className="grid h-9 w-9 place-items-center rounded-lg border border-line text-slate-300 hover:bg-white/5">
+              {prefs.theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
             </button>
             <AlertBell />
             <Clock />

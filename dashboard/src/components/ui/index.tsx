@@ -10,7 +10,7 @@ const VARIANTS: Record<Variant, string> = {
   primary: "bg-gradient-to-b from-brand-400 to-brand-500 text-slate-950 hover:brightness-110 shadow-[0_0_20px_-6px_rgba(34,211,238,.7),inset_0_1px_0_rgba(255,255,255,.35)]",
   secondary: "bg-slate-800 text-slate-100 hover:bg-slate-700",
   ghost: "text-slate-300 hover:bg-white/5 hover:text-white",
-  danger: "bg-gradient-to-b from-red-500 to-red-600 text-white hover:brightness-110 shadow-[0_0_20px_-8px_rgba(239,68,68,.8),inset_0_1px_0_rgba(255,255,255,.2)]",
+  danger: "bg-rose-600 text-white hover:brightness-110",
   outline: "border border-line-strong text-slate-200 hover:bg-white/5",
   success: "bg-emerald-500/90 text-slate-950 hover:bg-emerald-400",
 };
@@ -83,7 +83,7 @@ export function SeverityBadge({ severity, className }: { severity: string; class
   const s = sevStyle(severity);
   return (
     <span className={cn("inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide ring-1 ring-inset", s.bg, s.text, s.ring, className)}>
-      <span className={cn("h-1.5 w-1.5 rounded-full", s.dot, severity === "critical" && "animate-pulse")} />{severity}
+      <span className={cn("h-1.5 w-1.5 rounded-full", s.dot)} />{severity}
     </span>
   );
 }

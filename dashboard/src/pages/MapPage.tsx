@@ -103,8 +103,8 @@ export default function MapPage() {
             <Switch checked={layers.alerts} onChange={(v) => setLayers({ ...layers, alerts: v })} label="Alert pins (24 h)" />
             <Switch checked={layers.fences} onChange={(v) => setLayers({ ...layers, fences: v })} label="Zones & routes" />
           </div>
-          <Select className="mt-3 h-8 text-xs" value={prefs.mapTiles} onChange={(e) => setPrefs({ mapTiles: e.target.value as "dark" })}>
-            <option value="dark">Dark basemap</option><option value="streets">Streets</option><option value="satellite">Satellite</option>
+          <Select className="mt-3 h-8 text-xs" value={prefs.mapTiles === "dark" ? "light" : prefs.mapTiles} onChange={(e) => setPrefs({ mapTiles: e.target.value as "light" })}>
+            <option value="light">Plain basemap</option><option value="streets">Streets</option><option value="satellite">Satellite</option>
           </Select>
         </div>
         {drawing && (

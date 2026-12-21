@@ -11,7 +11,7 @@ export function HourlyChart({ data }: { data: { label: string; events: number; a
         <YAxis tick={{ fill: "#64748b", fontSize: 10 }} stroke="#1e293b" allowDecimals={false} />
         <Tooltip contentStyle={tooltipStyle} cursor={{ fill: "rgba(255,255,255,.03)" }} />
         <Bar dataKey="events" stackId="a" fill="#22d3ee" fillOpacity={0.7} name="Events" isAnimationActive={false} />
-        <Bar dataKey="alerts" stackId="a" fill="#ef4444" radius={[3, 3, 0, 0]} name="Alerts" isAnimationActive={false} />
+        <Bar dataKey="alerts" stackId="a" fill="#f59e0b" radius={[3, 3, 0, 0]} name="Alerts" isAnimationActive={false} />
       </BarChart>
     </ResponsiveContainer>
   );

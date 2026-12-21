@@ -1,21 +1,28 @@
+@import "./theme.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root { color-scheme: dark; }
+  .light { color-scheme: light; }
   html, body, #root { height: 100%; }
   body { font-feature-settings: "cv11", "ss01"; }
   ::selection { background: rgba(34, 211, 238, .3); }
-  * { scrollbar-width: thin; scrollbar-color: #334155 transparent; }
+  * { scrollbar-width: thin; scrollbar-color: rgb(var(--c-line-strong)) transparent; }
   *::-webkit-scrollbar { width: 8px; height: 8px; }
-  *::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 8px; }
-  *::-webkit-scrollbar-thumb:hover { background: #334155; }
-  select option { background: #0b1220; }
+  *::-webkit-scrollbar-thumb { background: rgb(var(--c-line)); border-radius: 8px; }
+  *::-webkit-scrollbar-thumb:hover { background: rgb(var(--c-line-strong)); }
+  select option { background: rgb(var(--c-bg-soft)); }
   input[type="datetime-local"]::-webkit-calendar-picker-indicator, input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(.7); }
 }
 
 @layer utilities {
+  .light .bg-grid {
+    background-image:
+      radial-gradient(1200px 600px at 10% -10%, rgba(8, 145, 178, .06), transparent 60%),
+      radial-gradient(900px 500px at 110% 10%, rgba(99, 102, 241, .04), transparent 60%);
+  }
   .bg-grid {
     background-image:
       radial-gradient(1200px 600px at 10% -10%, rgba(34, 211, 238, .06), transparent 60%),

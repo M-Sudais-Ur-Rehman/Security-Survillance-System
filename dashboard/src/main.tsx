@@ -2,9 +2,15 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { Toaster } from "sonner";
+import { usePrefs } from "./lib/prefs";
 import "./index.css";
 import App from "./App";
 import { AuthProvider } from "./lib/auth";
+
+function ThemedToaster() {
+  const [prefs] = usePrefs();
+  return <Toaster position="bottom-right" theme={prefs.theme === "dark" ? "dark" : "light"} richColors={false} closeButton visibleToasts={4} />;
+}
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
@@ -12,7 +18,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
       <AuthProvider>
         <App />
       </AuthProvider>
-      <Toaster position="bottom-right" theme="dark" richColors={false} closeButton visibleToasts={5} />
+      <ThemedToaster />
     </BrowserRouter>
   </React.StrictMode>,
 );

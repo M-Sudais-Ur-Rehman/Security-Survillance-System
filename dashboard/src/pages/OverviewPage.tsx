@@ -17,7 +17,7 @@ import VideoTile from "@/components/VideoTile";
 import { HIDDEN } from "@/components/layout/nav";
 import EventItem from "@/components/EventItem";
 
-const CAT_COLORS: Record<string, string> = { person: "#fbbf24", action: "#22d3ee", anomaly: "#ef4444", interaction: "#a78bfa", imu: "#34d399", geofence: "#fb923c", gps: "#60a5fa", fusion: "#f472b6", system: "#94a3b8" };
+const CAT_COLORS: Record<string, string> = { person: "#fbbf24", action: "#22d3ee", anomaly: "#f472b6", interaction: "#a78bfa", imu: "#34d399", geofence: "#fb923c", gps: "#60a5fa", fusion: "#f472b6", system: "#94a3b8" };
 const MapView = lazy(() => import("@/components/MapView"));
 const HourlyChart = lazy(() => import("@/components/OverviewCharts").then((m) => ({ default: m.HourlyChart })));
 const CategoryPie = lazy(() => import("@/components/OverviewCharts").then((m) => ({ default: m.CategoryPie })));
@@ -48,7 +48,7 @@ function UnitStatus() {
             <span className="h-2 w-2 rounded-full" style={{ background: deviceColor(d.id) }} />
             <span className="flex-1 truncate text-sm text-slate-200">{d.name}</span>
             {fs && online.has(d.id) && <span className="text-xs text-slate-500">{fs.people} ppl</span>}
-            <span className={cn("rounded-md px-2 py-0.5 text-xs", last?.state === "fall" || last?.state === "falling" ? "bg-red-500/15 text-red-300" : "bg-slate-800 text-slate-300")}>
+            <span className={cn("rounded-md px-2 py-0.5 text-xs", last?.state === "fall" || last?.state === "falling" ? "bg-rose-500/10 text-rose-300" : "bg-slate-800 text-slate-300")}>
               {online.has(d.id) ? titleCase((last as { activity?: string } | undefined)?.activity ?? last?.state ?? "—") : "offline"}
             </span>
           </Link>
@@ -145,10 +145,10 @@ export default function OverviewPage() {
         </div>
       )}
       {(counts?.critical_unacknowledged ?? critical.length) > 0 && critical.length > 0 && (
-        <Link to="/alerts?status=new" className="flex items-center gap-3 rounded-xl border border-red-500/40 animate-fade-in bg-gradient-to-r from-red-500/15 to-transparent px-4 py-3 shadow-danger">
-          <BellRing className="animate-[wiggle_1s_ease-in-out_infinite] text-red-400" size={20} />
-          <div className="flex-1 text-sm"><b className="text-red-200">{counts?.critical_unacknowledged ?? critical.length} high-priority alert{(counts?.critical_unacknowledged ?? critical.length) > 1 ? "s" : ""} need attention.</b> <span className="text-red-200/70">Latest: {titleCase(critical[0].type)} on {name(critical[0].device_id)}</span></div>
-          <span className="flex items-center gap-1 text-sm font-medium text-red-200">Review <ArrowRight size={15} /></span>
+        <Link to="/alerts?status=new" className="flex items-center gap-3 rounded-xl border border-amber-500/30 animate-fade-in bg-amber-500/[.06] px-4 py-3">
+          <BellRing className="text-amber-400" size={18} />
+          <div className="flex-1 text-sm"><b className="text-slate-100">{counts?.critical_unacknowledged ?? critical.length} high-priority alert{(counts?.critical_unacknowledged ?? critical.length) > 1 ? "s" : ""} need attention.</b> <span className="text-slate-400">Latest: {titleCase(critical[0].type)} on {name(critical[0].device_id)}</span></div>
+          <span className="flex items-center gap-1 text-sm font-medium text-brand">Review <ArrowRight size={15} /></span>
         </Link>
       )}
 
@@ -180,7 +180,7 @@ export default function OverviewPage() {
           <Card className="flex flex-wrap items-center gap-2 p-3 animate-rise" style={{ animationDelay: "220ms" }}>
             <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Quick actions</span>
             {operate && (counts?.critical_unacknowledged ?? 0) > 0 && (
-              <Button size="sm" variant="danger" onClick={ackCritical}><Check size={14} /> Acknowledge {counts!.critical_unacknowledged} high-priority</Button>
+              <Button size="sm" variant="primary" onClick={ackCritical}><Check size={14} /> Acknowledge {counts!.critical_unacknowledged} high-priority</Button>
             )}
             {operate && <Button size="sm" variant="outline" onClick={recordAll} disabled={!liveDevices.length}><Circle size={11} fill="#ef4444" className="text-red-500" /> Record all cameras</Button>}
             <Button size="sm" variant="outline" onClick={() => nav("/alerts?status=mine")}><UserCheck size={14} /> My alerts{counts?.mine ? ` (${counts.mine})` : ""}</Button>
