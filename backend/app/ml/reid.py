@@ -555,7 +555,8 @@ class GlobalReID:
         match, score, via, info = self._match(t, busy, now, key[0])
         # keep trying while evidence grows (a body match may come after a weak face), for a few seconds
         if match is None:
-            if t.n > PROVISIONAL_AFTER * 6:
+            # a face is the strongest evidence: keep looking until it has shown (people turn to the camera late)
+            if (len(t.faces) >= MIN_FACE_OBS and t.n > PROVISIONAL_AFTER * 6) or t.n > PROVISIONAL_AFTER * 30:
                 t.provisional = False
                 log.info("reid %s/%s: kept %s (no earlier match) %s", key[0], key[1], own.label, info)
             return
