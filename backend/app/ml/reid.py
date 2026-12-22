@@ -184,6 +184,7 @@ class _Track:
     bodies: list[np.ndarray] = field(default_factory=list)
     gid: int | None = None
     last_seen: float = 0.0
+    first_seen: float = 0.0
     n: int = 0                 # frames this track was observed
     last_box: tuple[float, float, float] | None = None  # (cx, cy, height) at last sighting, for continuity
     edge: str | None = None    # "left" / "right" when the box touches that side of the picture
@@ -327,6 +328,8 @@ class GlobalReID:
             for d in dets:
                 key = (device_id, d.track_id)
                 t = self.tracks.setdefault(key, _Track())
+                if t.n == 0:
+                    t.first_seen = now
                 t.last_seen = now
                 t.n += 1
                 x1, y1, x2, y2 = d.bbox
@@ -544,6 +547,30 @@ class GlobalReID:
                         return rb, r1, "body_recent", info
         return None, 0.0, None, info
 
+    def _loose_match(self, t: _Track, busy: set[int], now: float, device_id: int, info: dict):
+        """After the waiting time, before making a new number: accept a somewhat weaker match to someone seen on
+        this camera in the last minutes, when it clearly stands out from the next best and the face doesn't say
+        otherwise."""
+        recent = {g.gid for g in self.ids.values() if g.status == "active" and device_id in g.devices
+                  and now - g.last_seen <= settings.reid_recent_seconds * 5}
+        excl = busy | (set(self.ids) - recent)
+        face_sig = _norm(np.mean(t.faces, axis=0)) if len(t.faces) >= MIN_FACE_OBS else None
+        if face_sig is not None:
+            best, s1, s2 = self._best(face_sig, "face_sig", excl)
+            if best is not None and s1 >= settings.reid_face_threshold - 0.08 and s1 - s2 >= 0.1:
+                info["loose_face"] = round(s1, 3)
+                return best, s1, "face_loose"
+        if len(t.bodies) >= MIN_BODY_OBS:
+            body_sig = _norm(np.mean(t.bodies, axis=0))
+            best, s1, s2 = self._best(body_sig, "body_sig", excl)
+            if best is not None and s1 >= settings.reid_body_recent_threshold - 0.07 and s1 - s2 >= 0.1:
+                g = self.ids[best]
+                if not (face_sig is not None and g.face_sig is not None and g.face_sig.shape == face_sig.shape
+                        and float(g.face_sig @ face_sig) < settings.reid_face_reject):
+                    info["loose_body"] = round(s1, 3)
+                    return best, s1, "body_loose"
+        return None, 0.0, None
+
     def _relink(self, key, t: _Track, device_id: int, now: float) -> None:
         """A provisional number got its first real evidence (face or body): if it matches someone seen before,
         this is that person coming back, so the fresh number is folded into the earlier one."""
@@ -582,16 +609,22 @@ class GlobalReID:
             cont = self._continuity(key, t, busy, now, d.person_id)
             if cont is not None:
                 gid, via = cont, "continuity"
+        # A new number only after the track has had a few seconds to show its face or body: the number appears a
+        # little later, but someone coming back is matched to their old number instead of getting a fresh one
+        # (user, 2026-12-22: "it can be 3-4 s late").
+        waiting = d.person_id is None and now - t.first_seen < settings.reid_assign_delay_s
         if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
             gid, score, via, info = self._match(t, busy, now, device_id)
-            if gid is None and d.person_id is None:
+            if gid is None and not waiting and d.person_id is None:
+                gid, score, via = self._loose_match(t, busy, now, device_id, info)
+            if gid is None and not waiting and d.person_id is None:
                 gid, via = self._new(now).gid, "new"
                 # still allow a later, stronger match (more face or body samples) to fold it into an earlier id
                 t.provisional = True
         if gid is None and d.person_id is not None:
             gid, via = self._new(now).gid, "new"
-        if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS \
-                and _numberable(d):
+        if gid is None and not waiting and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS \
+                and len(t.bodies) < MIN_BODY_OBS and _numberable(d):
             # no face or body evidence yet (back to the camera, no body re-ID model, small in the frame): give the
             # person a number now so every unnamed person on screen is numbered; _relink folds it into an earlier
             # identity if evidence turns up later.
