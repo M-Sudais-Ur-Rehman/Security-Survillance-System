@@ -51,6 +51,7 @@ MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
 CONTINUITY_S = 3.0     # a track starting this soon after another ended nearby on the same camera is that person
+CONTINUITY_LONG_S = 5.0  # ... or this soon, when that track is the only candidate and nobody else is near
 CONTINUITY_FACE_MIN = 0.25  # a carried-over number is dropped when the new track's face is less alike than this
 PROVISIONAL_AFTER = 5  # analysed frames without face/body evidence before an unnamed person gets a number anyway
 TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
@@ -66,6 +67,21 @@ def _overlap(inner, outer) -> float:
     x2, y2 = min(inner[2], outer[2]), min(inner[3], outer[3])
     area = max(1e-6, (inner[2] - inner[0]) * (inner[3] - inner[1]))
     return max(0.0, x2 - x1) * max(0.0, y2 - y1) / area
+
+
+def _grow(b, f: float):
+    w, h = b[2] - b[0], b[3] - b[1]
+    return (b[0] - f * w, b[1] - f * h, b[2] + f * w, b[3] + f * h)
+
+
+def _numberable(d: Detection) -> bool:
+    """Worth a number without face or body evidence: the head is visible, or most of a body. An arm or an ear
+    filling a close-up got its own short-lived number (6 of them in the 2026-12-22 replays)."""
+    kp = d.keypoints
+    if kp is None:
+        return True
+    vis = kp[:, 2] >= 0.5
+    return bool(vis[0] or vis[1] or vis[2]) or int(vis.sum()) >= 6
 
 
 def _whole_body(d: Detection) -> bool:
@@ -329,6 +345,7 @@ class GlobalReID:
                 t = self.tracks[(device_id, d.track_id)]
                 t.bodies = (t.bodies + [b])[-MAX_TRACK_OBS:]
             frame_gids: list[int] = []
+            frame_boxes: dict[int, tuple] = {}
             for d in dets:
                 key = (device_id, d.track_id)
                 t = self.tracks[key]
@@ -337,7 +354,7 @@ class GlobalReID:
                     if t.gid not in self.ids:
                         t.gid = None
                 if t.gid is not None and t.unverified:
-                    self._verify_continuity(key, t)
+                    self._verify_continuity(key, t, d.person_id)
                 if t.gid is not None and t.provisional and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
                     self._relink(key, t, device_id, now)
                 if t.gid is None:
@@ -353,7 +370,9 @@ class GlobalReID:
                 if g.name and not d.person_name:
                     d.identity_name = g.name
                 frame_gids.append(g.gid)
-            self._co_seen(frame_gids, now)
+                if d.source != "face":
+                    frame_boxes[g.gid] = d.bbox
+            self._co_seen(frame_gids, now, frame_boxes)
             for gid in set(frame_gids):
                 self._check_simultaneous(self.ids[gid], now)
             self._expire(now)
@@ -378,8 +397,8 @@ class GlobalReID:
         for d in dets:
             if d.source == "face" and bodies:
                 fb = d.face_bbox or d.bbox
-                owner = max(bodies, key=lambda b: _overlap(fb, b.bbox))
-                if _overlap(fb, owner.bbox) >= 0.3:
+                owner = max(bodies, key=lambda b: _overlap(fb, _grow(b.bbox, 0.2)))
+                if _overlap(fb, _grow(owner.bbox, 0.2)) >= 0.5:
                     if getattr(owner, "face_embedding", None) is None and d.face_embedding is not None:
                         owner.face_embedding = d.face_embedding
                     if owner.person_id is None and d.person_id is not None:
@@ -393,7 +412,7 @@ class GlobalReID:
         return {g.gid for g in self.ids.values() for (dev, tr) in g.active
                 if dev == device_id and tr != key[1] and self.tracks.get((dev, tr), _Track()).last_seen > now - 2}
 
-    def _continuity(self, key, t: _Track, busy: set[int], now: float) -> int | None:
+    def _continuity(self, key, t: _Track, busy: set[int], now: float, person_id: int | None = None) -> int | None:
         """The tracker often splits one person into several tracks (turning round, motion blur, a moment
         hidden behind something): 14 tracks for one person in 4 minutes on the 2026-12-17 test. A new track
         that starts within CONTINUITY_S of another track on the same camera ending, close to where it ended,
@@ -401,29 +420,58 @@ class GlobalReID:
         if t.last_box is None:
             return None
         cx, cy, h = t.last_box
-        best, best_d = None, None
+        cands = []
         for (dev, tr), o in self.tracks.items():
             if dev != key[0] or tr == key[1] or o.gid is None or o.last_box is None:
                 continue
             gap = now - o.last_seen
-            if not (0.15 < gap <= CONTINUITY_S):
+            if not (0.15 < gap <= CONTINUITY_LONG_S):
                 continue
             gid = self.resolve(o.gid)
             if gid not in self.ids or gid in t.refused or self._held_now(gid, key, now):
                 continue
+            g = self.ids[gid]
+            if person_id is not None and g.person_id is not None and g.person_id != person_id:
+                continue  # the face already says this is another enrolled person
             ox, oy, oh = o.last_box
+            if not 0.6 <= h / max(oh, 1.0) <= 1.6:
+                continue  # an arm or ear close-up is not the whole person who just left (2026-12-22 replays)
+            if self._someone_near(key, (ox, oy, oh), now):
+                continue  # another person is right there: the new track may well be them
             dist = math.hypot(cx - ox, cy - oy) / max(oh, h)
-            if dist <= 0.75 + 0.5 * gap and (best_d is None or dist < best_d):
-                best, best_d = gid, dist
-        return best
+            if dist <= 0.75 + 0.5 * min(gap, CONTINUITY_S):
+                cands.append((dist, gap, gid))
+        if not cands:
+            return None
+        dist, gap, gid = min(cands)
+        if gap > CONTINUITY_S and len({c[2] for c in cands}) > 1:
+            return None  # a longer gap is only bridged when nobody else could be the one coming back
+        return gid
 
-    def _verify_continuity(self, key, t: _Track) -> None:
+    def _someone_near(self, key, box, now: float) -> bool:
+        """Another track in view right now within one body height of where a track ended."""
+        ox, oy, oh = box
+        for k, o in self.tracks.items():
+            if k == key or k[0] != key[0] or o.last_box is None or o.last_seen < now - 0.15:
+                continue
+            x, y, h = o.last_box
+            if math.hypot(x - ox, y - oy) < max(h, oh):
+                return True
+        return False
+
+    def _verify_continuity(self, key, t: _Track, person_id: int | None = None) -> None:
         """A number carried over by position alone can be wrong: on 2026-12-22 one person stood up and a friend sat
         down where they had been, and the friend got their number. Once the new track shows a face, compare it with
         the identity's face; a clear mismatch drops the number (the track is then matched afresh)."""
         g = self.ids.get(t.gid)
         if g is None:
             t.unverified = False
+            return
+        if person_id is not None and g.person_id is not None and person_id != g.person_id:
+            log.info("reid %s/%s: dropped %s (continuity, enrolled as someone else)", key[0], key[1], g.label)
+            g.active.discard(key)
+            t.refused.add(g.gid)
+            t.gid, t.unverified = None, False
             return
         if len(t.faces) >= MIN_FACE_OBS:
             sig = _norm(np.mean(t.faces, axis=0))
@@ -494,9 +542,11 @@ class GlobalReID:
                 log.info("reid %s/%s: kept %s (no earlier match) %s", key[0], key[1], own.label, info)
             return
         t.provisional = False
-        if match in own.distinct or own.person_id is not None:
-            return
         keep = self.ids[match]
+        if match in own.distinct or (own.person_id is not None and keep.person_id not in (None, own.person_id)):
+            return  # never fold two different enrolled people together
+        if own.person_id is not None and keep.person_id is None:
+            keep.person_id, keep.person_name = own.person_id, own.person_name
         log.info("reid %s/%s: %s is %s again (via %s %.2f) %s", key[0], key[1], own.label, keep.label, via, score, info)
         self._merge(keep, own, now)
         t.gid = keep.gid
@@ -510,7 +560,7 @@ class GlobalReID:
                 gid, via = max(cands, key=lambda g: g.last_seen).gid, "identity"
         info: dict = {}
         if gid is None:
-            cont = self._continuity(key, t, busy, now)
+            cont = self._continuity(key, t, busy, now, d.person_id)
             if cont is not None:
                 gid, via = cont, "continuity"
         if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
@@ -521,7 +571,8 @@ class GlobalReID:
                 t.provisional = True
         if gid is None and d.person_id is not None:
             gid, via = self._new(now).gid, "new"
-        if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS:
+        if gid is None and t.n >= PROVISIONAL_AFTER and len(t.faces) < MIN_FACE_OBS and len(t.bodies) < MIN_BODY_OBS \
+                and _numberable(d):
             # no face or body evidence yet (back to the camera, no body re-ID model, small in the frame): give the
             # person a number now so every unnamed person on screen is numbered; _relink folds it into an earlier
             # identity if evidence turns up later.
@@ -558,7 +609,7 @@ class GlobalReID:
             sig = _norm(np.mean(t.bodies, axis=0))
             g.body_sig = sig if g.body_sig is None or g.body_sig.shape != sig.shape else _norm(0.8 * g.body_sig + 0.2 * sig)
             g.body_seen = now
-        if d.person_id is not None and (g.person_id != d.person_id or g.person_name != d.person_name):
+        if d.person_id is not None and not t.unverified and (g.person_id != d.person_id or g.person_name != d.person_name):
             g.person_id, g.person_name, g.dirty = d.person_id, d.person_name, True
         if d.wearable_id is not None and d.wearable_id not in g.wearable_ids:
             g.wearable_ids.add(d.wearable_id)
@@ -607,12 +658,17 @@ class GlobalReID:
         return cv2.resize(crop, None, fx=scale, fy=scale) if scale < 1 else crop.copy()
 
     # ---------- duplicate / inconsistency checks (live) ----------
-    def _co_seen(self, gids: list[int], now: float) -> None:
+    def _co_seen(self, gids: list[int], now: float, boxes: dict | None = None) -> None:
         """Identities visible in one frame are different people. Two of them with the same enrolled
-        person is an identity clash."""
+        person is an identity clash. Except two boxes on top of each other: the tracker sometimes reports one
+        person twice (2026-12-22 replay), and marking those 'different people' kept them apart for good."""
         uniq = sorted(set(gids))
+        boxes = boxes or {}
         for i, a in enumerate(uniq):
             for b in uniq[i + 1:]:
+                ba, bb = boxes.get(a), boxes.get(b)
+                if ba is not None and bb is not None and max(_overlap(ba, bb), _overlap(bb, ba)) >= 0.7:
+                    continue
                 ga, gb = self.ids[a], self.ids[b]
                 if b not in ga.distinct:
                     ga.distinct.add(b)

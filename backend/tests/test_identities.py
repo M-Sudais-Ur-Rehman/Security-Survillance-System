@@ -347,3 +347,46 @@ def test_continuity_number_kept_when_the_face_agrees():
         d.face_embedding = noisy(a)
         r.observe(1, "cam1", [d], None, 6002 + i * 0.2)
     assert d.global_id == f"G{first}"
+
+
+def _kp(head=True, n=17):
+    k = np.zeros((17, 3))
+    k[:, 2] = 0.0
+    k[:n, 2] = 0.9
+    if not head:
+        k[0:5, 2] = 0.0
+    return k
+
+
+def test_arm_fragment_without_a_head_gets_no_number():
+    r = new_reid()
+    d = None
+    for i in range(10):
+        k = _kp(head=False, n=11)  # shoulders/elbows/wrists only... and fewer than 6 visible
+        k[5:11, 2] = 0.0
+        k[9:11, 2] = 0.9
+        d = Detection(track_id=1, bbox=(0, 0, 200, 300), conf=0.9, keypoints=k)
+        r.observe(1, "cam1", [d], None, 7000 + i * 0.2)
+    assert d.global_id is None
+
+
+def test_continuity_not_used_when_someone_else_is_right_there():
+    """Two people side by side: one track ends, a new one starts there. It may be the neighbour's second box,
+    so the number isn't handed over by position."""
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9),
+                              Detection(track_id=2, bbox=(170, 50, 230, 250), conf=0.9)], None, 8000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    d = Detection(track_id=3, bbox=(105, 52, 165, 252), conf=0.9)
+    r.observe(1, "cam1", [d, Detection(track_id=2, bbox=(170, 50, 230, 250), conf=0.9)], None, 8002)
+    assert d.global_id != f"G{first}"
+
+
+def test_duplicate_boxes_of_one_person_are_not_marked_different_people():
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 200, 300), conf=0.9),
+                              Detection(track_id=2, bbox=(105, 55, 195, 290), conf=0.9)], None, 9000 + i * 0.2)
+    a, b = r.tracks[(1, 1)].gid, r.tracks[(1, 2)].gid
+    assert a != b and b not in r.ids[a].distinct
