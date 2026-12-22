@@ -143,6 +143,7 @@ class DevicePipeline:
         self.latest: FrameItem | None = None
         self.frame_event = asyncio.Event()
         self.last_dets: list[dict] = []
+        self.pairs: dict[tuple[int, int], tuple[str, float]] = {}  # two tracks -> (latest interaction label, time)
         self.last_det_ts = 0.0
         self.next_live = 0.0
         self.conn = None                 # active phone WebSocket
@@ -298,13 +299,28 @@ class DevicePipeline:
         h, w = self.stats.height, self.stats.width
         hub.publish_frame({
             "device_id": self.device_id, "ts": item.t_recv, "seq": item.seq, "width": w, "height": h,
-            "detections": dets, "det_age_ms": round((time.time() - self.last_det_ts) * 1000) if live and self.last_det_ts else 0,
+            "detections": dets, "pairs": self._live_pairs(), "det_age_ms": round((time.time() - self.last_det_ts) * 1000) if live and self.last_det_ts else 0,
             "recording": self.recorder.active,
             "labeling": self.labeling_status(),
             "models": self.model_versions(),
             "latency_ms": round(self.stats.latency_ms or 0),
             "fps": round(self.stats.fps_proc or self.stats.fps_in or 0, 1),
         }, item.jpeg, self.device_id)
+
+    PAIR_HOLD_S = 2.5  # an interaction stays drawn on the live tile this long after it was last detected
+
+    def _note_pairs(self, events: list) -> None:
+        now = time.time()
+        for ev in events:
+            tracks = (ev.data or {}).get("tracks") if ev.category == "interaction" else None
+            if tracks and len(tracks) == 2:
+                self.pairs[tuple(sorted(tracks))] = (ev.type, now)
+        for k in [k for k, (_, t) in self.pairs.items() if now - t > self.PAIR_HOLD_S]:
+            del self.pairs[k]
+
+    def _live_pairs(self) -> list[dict]:
+        now = time.time()
+        return [{"a": a, "b": b, "label": lab} for (a, b), (lab, t) in self.pairs.items() if now - t <= self.PAIR_HOLD_S]
 
     async def on_gps(self, msg: dict) -> None:
         await self.sensors.on_gps(msg)  # Kalman filter, geofences, routes, loitering (app/ml/gps.py)
@@ -365,6 +381,7 @@ class DevicePipeline:
                 await hub.broadcast(m)
             self.stats.on_processed(infer, item.t_recv, item.t_capture_ms)
             self.last_dets = [d.to_msg(w, h) for d in dets]
+            self._note_pairs(events)
             self.last_det_ts = time.time()
             if self.latest is item:  # nothing newer arrived: show this frame with its exact detections
                 self._publish_frame(item, self.last_dets, live=False)

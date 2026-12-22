@@ -5,7 +5,15 @@ import { AlertOctagon, RefreshCw } from "lucide-react";
 export default class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state = { error: null as Error | null };
   static getDerivedStateFromError(error: Error) { return { error }; }
-  componentDidCatch(error: Error) { console.error("Page crashed:", error); }
+  componentDidCatch(error: Error) {
+    console.error("Page crashed:", error);
+    // a page's code file from an older version (the app was updated while this tab was open): reload once
+    if (/dynamically imported module|Importing a module script failed|Failed to fetch|MIME type/i.test(error?.message ?? "")
+        && !sessionStorage.getItem("cc.chunkReload")) {
+      sessionStorage.setItem("cc.chunkReload", "1");
+      location.reload();
+    }
+  }
   render() {
     if (!this.state.error) return this.props.children;
     return (

@@ -310,3 +310,106 @@ def test_tracker_split_keeps_the_number():
     for i in range(6):
         r.observe(1, "cam1", [d3], None, 4010 + i * 0.2)
     assert d3.global_id != f"G{first}"
+
+
+def test_continuity_number_dropped_when_the_face_is_someone_else():
+    """2026-12-22: one person left a seat and a friend sat down in the same place within a second; the friend
+    got the first person's number. Once the new track shows a face that clearly isn't theirs, it is dropped."""
+    r = new_reid()
+    a, b = person(), person()
+    for i in range(6):
+        d = Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 5000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    sig_before = r.ids[first].face_sig.copy()
+    labels = []
+    for i in range(6):
+        d = Detection(track_id=2, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(b)
+        r.observe(1, "cam1", [d], None, 5002 + i * 0.2)
+        labels.append(d.global_id)
+    assert labels[0] == f"G{first}"  # by position at first
+    assert labels[-1] != f"G{first}"  # then the face shows it's someone else
+    assert float(r.ids[first].face_sig @ sig_before) > 0.99  # and the friend's face never reshaped the identity
+
+
+def test_continuity_number_kept_when_the_face_agrees():
+    r = new_reid()
+    a = person()
+    for i in range(6):
+        d = Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 6000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    for i in range(6):
+        d = Detection(track_id=2, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 6002 + i * 0.2)
+    assert d.global_id == f"G{first}"
+
+
+def _kp(head=True, n=17):
+    k = np.zeros((17, 3))
+    k[:, 2] = 0.0
+    k[:n, 2] = 0.9
+    if not head:
+        k[0:5, 2] = 0.0
+    return k
+
+
+def test_arm_fragment_without_a_head_gets_no_number():
+    r = new_reid()
+    d = None
+    for i in range(10):
+        k = _kp(head=False, n=11)  # shoulders/elbows/wrists only... and fewer than 6 visible
+        k[5:11, 2] = 0.0
+        k[9:11, 2] = 0.9
+        d = Detection(track_id=1, bbox=(0, 0, 200, 300), conf=0.9, keypoints=k)
+        r.observe(1, "cam1", [d], None, 7000 + i * 0.2)
+    assert d.global_id is None
+
+
+def test_continuity_not_used_when_someone_else_is_right_there():
+    """Two people side by side: one track ends, a new one starts there. It may be the neighbour's second box,
+    so the number isn't handed over by position."""
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9),
+                              Detection(track_id=2, bbox=(170, 50, 230, 250), conf=0.9)], None, 8000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    d = Detection(track_id=3, bbox=(105, 52, 165, 252), conf=0.9)
+    r.observe(1, "cam1", [d, Detection(track_id=2, bbox=(170, 50, 230, 250), conf=0.9)], None, 8002)
+    assert d.global_id != f"G{first}"
+
+
+def test_duplicate_boxes_of_one_person_are_not_marked_different_people():
+    r = new_reid()
+    for i in range(6):
+        r.observe(1, "cam1", [Detection(track_id=1, bbox=(100, 50, 200, 300), conf=0.9),
+                              Detection(track_id=2, bbox=(105, 55, 195, 290), conf=0.9)], None, 9000 + i * 0.2)
+    a, b = r.tracks[(1, 1)].gid, r.tracks[(1, 2)].gid
+    assert a != b and b not in r.ids[a].distinct
+
+
+def test_continuity_number_without_a_face_is_corrected_when_the_face_matches_someone():
+    """1406 replay: a friend (never showed a face) left, the user walked in at once and took the friend's
+    number. When the user's face shows and matches their own earlier number, the track switches to it."""
+    r = new_reid()
+    me = person()
+    for i in range(6):  # the user, seen earlier with a face
+        d = Detection(track_id=1, bbox=(600, 50, 660, 250), conf=0.9)
+        d.face_embedding = noisy(me)
+        r.observe(1, "cam1", [d], None, 9500 + i * 0.2)
+    mine = r.tracks[(1, 1)].gid
+    for i in range(6):  # the friend, no face
+        r.observe(1, "cam1", [Detection(track_id=2, bbox=(100, 50, 160, 250), conf=0.9)], None, 9520 + i * 0.2)
+    friend = r.tracks[(1, 2)].gid
+    assert friend != mine
+    labels = []
+    for i in range(6):
+        d = Detection(track_id=3, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(me)
+        r.observe(1, "cam1", [d], None, 9522 + i * 0.2)
+        labels.append(d.global_id)
+    assert labels[0] == f"G{friend}" and labels[-1] == f"G{mine}"

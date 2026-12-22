@@ -92,15 +92,28 @@ def health():
 app.mount("/sensor", StaticFiles(directory=SENSOR_DIR, html=True), name="sensor")
 
 class SPAStaticFiles(StaticFiles):
-    """Serve index.html for unknown paths so React Router deep links (/map, /alerts) work on reload."""
+    """Serve index.html for unknown paths so React Router deep links (/map, /alerts) work on reload.
+
+    index.html is never cached (it names the current build's files); /assets/* files carry a content hash in
+    their name, so they are cached for good, and a missing one is a real 404. Serving index.html in its place
+    made an old cached page fail with "Failed to fetch dynamically imported module" after an update
+    (2026-12-22: Settings and Rules pages)."""
     async def get_response(self, path, scope):
+        p = path.replace("\\", "/")  # Starlette normalises the path with the OS separator (backslash on Windows)
         try:
-            return await super().get_response(path, scope)
+            resp = await super().get_response(path, scope)
         except StarletteHTTPException as e:
             # Unknown API paths must stay JSON 404s so clients can detect missing endpoints
-            if e.status_code == 404 and not path.startswith(("api/", "ws/")):
-                return await super().get_response("index.html", scope)
+            if e.status_code == 404 and not p.startswith(("api/", "ws/", "assets/")):
+                resp = await super().get_response("index.html", scope)
+                resp.headers["Cache-Control"] = "no-cache"
+                return resp
             raise
+        if p.startswith("assets/"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        elif p in ("", ".", "index.html") or p.endswith(".html"):
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
 
 # Built dashboard (npm run build) served at / for a single-port demo; in dev use Vite on :5173

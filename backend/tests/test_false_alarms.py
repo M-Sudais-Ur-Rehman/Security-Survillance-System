@@ -514,3 +514,81 @@ def test_walking_with_foreshortened_legs_is_not_frontal_sitting():
         rec([d], 1000 + i / 10)
         labels.append(d.action)
     assert "sitting" not in labels[5:], labels
+
+
+def _upper(cx, top, h, hip_frac=0.85):
+    """Head-to-hips view (legs hidden behind a sofa): no knees or ankles."""
+    k = _body(cx, top, h, hip_frac=hip_frac)
+    k[13:17, 2] = 0.0
+    k[11:13, 1] = top + hip_frac * h
+    k[5:7, 1] = top + 0.25 * h
+    k[5, 0], k[6, 0] = cx - 0.15 * h, cx + 0.15 * h  # shoulders 0.5 torso lengths apart
+    k[9:11, 1] = top + 0.7 * h
+    return k
+
+
+def test_sitting_behind_a_sofa_is_recognised_from_the_upper_body():
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    labels = []
+    for i in range(15):
+        d = Detection(1, (400, 200, 520, 500), 0.9, _upper(460, 200, 300))
+        rec([d], 1000 + i / 5)
+        labels.append(d.action)
+    assert labels[-1] == "sitting", labels
+    assert labels[0] == "unknown"  # not before the hips have been still for a second
+
+
+def test_standing_close_cut_at_the_thighs_is_not_sitting():
+    """2026-12-22 replay: standing close in front of the phone, the box ends at ~90% of the picture."""
+    rec = ActionRecognizer()
+    rec.frame_size = (720, 1280)
+    for i in range(15):
+        d = Detection(1, (200, 300, 520, 1150), 0.9, _upper(360, 300, 850))
+        rec([d], 1000 + i / 5)
+    assert d.action != "sitting"
+
+
+def test_upper_body_cut_by_the_picture_edge_stays_unknown():
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    for i in range(15):
+        d = Detection(1, (400, 420, 520, 719), 0.9, _upper(460, 420, 299))
+        rec([d], 1000 + i / 5)
+    assert d.action == "unknown"
+
+
+def test_phone_at_the_ear_is_using_phone_but_holding_the_neck_is_not():
+    def run(wrist_y):
+        rec = ActionRecognizer()
+        rec.frame_size = (1280, 720)
+        for i in range(10):
+            k = _upper(460, 200, 300)
+            k[9] = (450, wrist_y, 0.9)  # one hand raised beside the head
+            d = Detection(1, (400, 200, 520, 500), 0.9, k)
+            rec([d], 1000 + i / 5)
+        return d.action
+    torso = 0.6 * 300  # shoulders at 0.25h, hips at 0.85h
+    neck_y = 200 + 0.25 * 300
+    assert run(neck_y - 0.35 * torso) == "using_phone"
+    assert run(neck_y + 0.02 * torso) != "using_phone"  # hand on the neck
+
+
+def test_hand_on_shoulder_is_touching():
+    det = InteractionDetector()
+    types = []
+    for i in range(12):
+        ka = _upper(300, 200, 300)
+        kb = _upper(420, 200, 300)
+        ka[10] = (400, 200 + 0.3 * 300, 0.9)  # a's right wrist on b's shoulder
+        a = Detection(1, (240, 200, 360, 500), 0.9, ka)
+        b = Detection(2, (360, 200, 480, 500), 0.9, kb)
+        types += [e.type for e in det([a, b], 1000 + i / 5)]
+    assert "touching" in types
+    det2 = InteractionDetector()
+    types2 = []
+    for i in range(12):
+        a = Detection(1, (240, 200, 360, 500), 0.9, _upper(300, 200, 300))
+        b = Detection(2, (360, 200, 480, 500), 0.9, _upper(420, 200, 300))
+        types2 += [e.type for e in det2([a, b], 1000 + i / 5)]
+    assert "touching" not in types2
