@@ -24,9 +24,6 @@ def _mid(a, b):
     return (a + b) / 2 if a is not None and b is not None else (a if a is not None else b)
 
 
-JUMP_RISE = 0.10         # feet leave the ground by this share of the body height, then come back down
-KICK_ANKLE_SPEED = 2.5   # body-heights/s of the raised foot
-MOVE_HOLD_S = 0.8        # a jump or kick stays shown this long (it lasts only a few frames)
 PUNCH_WRIST_SPEED = 3.0  # body-heights/s
 PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso lengths from the neck
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
@@ -93,7 +90,6 @@ class ActionRecognizer:
         self.frame_size: tuple[int, int] | None = None  # (w, h), set by the pipeline each frame
         self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
         self.torso_tilt: dict[int, float | None] = {}  # track_id -> last torso angle from vertical (None = unseen)
-        self.move_until: dict[int, tuple[str, float]] = {}  # track -> (jumping/kicking, shown until)
 
     def speed(self, tid: int, window: float = 1.0) -> float:
         """Body speed in body-heights per second (scale-invariant): the larger of the two parts below."""
@@ -216,8 +212,7 @@ class ActionRecognizer:
                 continue
             self.history[d.track_id].append((now, cx, cy, d.height, None if hip is None else float(hip[1]), wrists,
                                              float(d.bbox[3]), neck, torso, sep,
-                                             None if hip is None else (float(hip[0]), float(hip[1])),
-                                             None if la is None or ra is None else np.stack([la, ra])))
+                                             None if hip is None else (float(hip[0]), float(hip[1]))))
             d.action = self.classify(d)
             self.last[d.track_id] = d.action
         # forget old tracks
@@ -226,7 +221,6 @@ class ActionRecognizer:
             self.posture_sure.pop(tid, None)
             self.torso_tilt.pop(tid, None)
             self.last.pop(tid, None)
-            self.move_until.pop(tid, None)
 
     def classify(self, d: Detection) -> str:
         kp = d.keypoints
@@ -290,20 +284,12 @@ class ActionRecognizer:
             return "hands_up"
         if self.punching(d.track_id):
             return "punching"
-        move = self._quick_move(d.track_id, kp, torso_angle)
-        if move:
-            return move
         if self.on_phone(d.track_id):
             return "using_phone"
-        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95
-        if not cut and sh is not None and hip is not None:
-            torso_len = float(np.linalg.norm(sh - hip))
-            pose = self._crouch_or_bend(kp, hip, ank, torso_len, torso_angle, body_axis)
-            if pose:
-                return pose
         across, depth = self.speed_parts(d.track_id)
         spd = max(across, depth * 0.8)
         # a box cut off by the bottom edge of the picture says nothing about where the floor is
+        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95
         if not cut and self._kneeling(kp, d.bbox, torso_angle):
             self.posture_sure[d.track_id] = True
             return "kneeling"
@@ -324,61 +310,6 @@ class ActionRecognizer:
             return "walking"
         self.posture_sure[d.track_id] = sure
         return "standing"
-
-    def _quick_move(self, tid: int, kp, torso_angle) -> str | None:
-        """Jumping and kicking, from the last second of the track. Both last only a few frames, so once seen the
-        label is held for MOVE_HOLD_S.
-
-        jumping: the feet (box bottom) rise clearly above the ground level of the moments before and after, with
-                 the hips rising too and the body upright. Walking towards or away from the camera moves the feet
-                 one way only, so it doesn't count.
-        kicking: one ankle swung up fast to above the other leg's knee while that foot stays down."""
-        now = self.history[tid][-1][0]
-        held = self.move_until.get(tid)
-        if held and now <= held[1]:
-            return held[0]
-        h = [x for x in self.history[tid] if now - x[0] <= 1.2]
-        if len(h) >= 5 and (torso_angle is None or torso_angle < 30):
-            bh = float(np.median([x[3] for x in h]))
-            bottoms = [x[6] for x in h]
-            k = int(np.argmin(bottoms))
-            if 0 < k < len(h) - 1:
-                before, after, peak = max(bottoms[:k]), max(bottoms[k + 1:]), bottoms[k]
-                hip_k, hip_b = h[k][4], [x[4] for x in h[:k] if x[4] is not None]
-                if (before - peak > JUMP_RISE * bh and after - peak > JUMP_RISE * bh and abs(before - after) < 0.06 * bh
-                        and hip_k is not None and hip_b and max(hip_b) - hip_k > 0.7 * JUMP_RISE * bh
-                        and max(x[3] for x in h) / max(min(x[3] for x in h), 1.0) < 1.25):
-                    self.move_until[tid] = ("jumping", now + MOVE_HOLD_S)
-                    return "jumping"
-        cur, prev = self.history[tid][-1], (self.history[tid][-2] if len(self.history[tid]) > 1 else None)
-        lk, rk = _pt(kp, L_KNEE), _pt(kp, R_KNEE)
-        if prev is not None and cur[11] is not None and prev[11] is not None and lk is not None and rk is not None and cur[8]:
-            dt = max(cur[0] - prev[0], 1e-3)
-            for i, other_knee in ((0, rk), (1, lk)):
-                up = cur[11][i][1] < other_knee[1] - 0.1 * cur[8]          # foot above the other knee
-                planted = cur[11][1 - i][1] > other_knee[1] + 0.3 * cur[8]  # the other foot still down
-                fast = float(np.linalg.norm(cur[11][i] - prev[11][i])) / max(cur[3], 1.0) / dt > KICK_ANKLE_SPEED
-                if up and planted and fast:
-                    self.move_until[tid] = ("kicking", now + MOVE_HOLD_S)
-                    return "kicking"
-        return None
-
-    @staticmethod
-    def _crouch_or_bend(kp, hip, ank, torso: float, torso_angle, body_axis) -> str | None:
-        """squatting: upright-ish torso, feet only a little below the hips (legs folded), knees not far below the
-        hips. Sitting on the floor has the feet level with the hips; on a chair the lower legs keep the feet a full
-        shin length down.
-        picking_up: bent forward at the hips (torso 45-80 degrees) on straight legs, feet well below the hips."""
-        if ank is None or torso <= 0 or torso_angle is None:
-            return None
-        lk, rk = _pt(kp, L_KNEE), _pt(kp, R_KNEE)
-        drop = (ank[1] - hip[1]) / torso
-        if torso_angle < 50 and lk is not None and rk is not None and 0.3 <= drop < 0.75 \
-                and max(lk[1], rk[1]) < hip[1] + 0.3 * torso:
-            return "squatting"
-        if 45 <= torso_angle <= 80 and drop > 1.0 and (body_axis is None or body_axis < 40):
-            return "picking_up"
-        return None
 
     def on_phone(self, tid: int, window: float = 1.0) -> bool:
         """Phone held to the ear: one wrist clearly above the shoulder line and beside the head, the other low,
