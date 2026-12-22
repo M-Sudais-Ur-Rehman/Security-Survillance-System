@@ -445,3 +445,13 @@ def test_new_number_waits_for_evidence_and_a_returning_person_gets_the_old_one(m
     assert labels[0] is None  # still checking
     assert all(l in (None, f"G{mine}") for l in labels), labels
     assert labels[-1] == f"G{mine}"
+
+
+def test_enrol_from_a_number_refuses_mixed_faces():
+    from app.api.identities import IDENTITY_ENROL_MIN
+    from app.api.persons import consistency_problem
+    a, b = person(), person()
+    same = [noisy(a, 0.02) for _ in range(4)]
+    assert consistency_problem(same, IDENTITY_ENROL_MIN) is None
+    mixed = same + [blend(a, b, 0.25)]  # one sighting mostly of someone else (~0.3 to the rest)
+    assert consistency_problem(mixed, IDENTITY_ENROL_MIN) is not None

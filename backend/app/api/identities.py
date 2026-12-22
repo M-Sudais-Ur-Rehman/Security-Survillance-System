@@ -327,6 +327,9 @@ def delete_identity(gid: str, _: User = Depends(require_role("operator"))):
     return {"ok": True}
 
 
+IDENTITY_ENROL_MIN = 0.45  # every pair of the number's face signatures must be this alike to enrol from it
+
+
 @router.post("/{gid}/enroll")
 def enroll_identity(gid: str, body: EnrollIn, db: Session = Depends(get_db),
                     _: User = Depends(require_role("operator"))):
@@ -354,7 +357,11 @@ def enroll_identity(gid: str, body: EnrollIn, db: Session = Depends(get_db),
             raise HTTPException(409, {"message": "This face already matches an enrolled person", "duplicates": dups})
         # the identity's sightings can hold more than one person (a number wrongly carried over): enrolling them
         # all made one name match several people on 2026-12-22
-        mixed = consistency_problem(sigs)
+        # a stricter bar than for photos: faces gathered automatically by a number can belong to several people
+        # (2026-12-22: "qais" was enrolled from a number that held three men's faces)
+        mixed = consistency_problem(sigs, IDENTITY_ENROL_MIN)
+        if mixed:
+            mixed += ". Enrol this person from 3-5 clear photos on the People page instead"
         if mixed:
             raise HTTPException(409, {"message": mixed, "duplicates": [], "consistency": mixed})
     name = (body.name or g.name or "").strip()
