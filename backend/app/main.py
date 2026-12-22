@@ -99,18 +99,19 @@ class SPAStaticFiles(StaticFiles):
     made an old cached page fail with "Failed to fetch dynamically imported module" after an update
     (2026-12-22: Settings and Rules pages)."""
     async def get_response(self, path, scope):
+        p = path.replace("\\", "/")  # Starlette normalises the path with the OS separator (backslash on Windows)
         try:
             resp = await super().get_response(path, scope)
         except StarletteHTTPException as e:
             # Unknown API paths must stay JSON 404s so clients can detect missing endpoints
-            if e.status_code == 404 and not path.startswith(("api/", "ws/", "assets/")):
+            if e.status_code == 404 and not p.startswith(("api/", "ws/", "assets/")):
                 resp = await super().get_response("index.html", scope)
                 resp.headers["Cache-Control"] = "no-cache"
                 return resp
             raise
-        if path.startswith("assets/"):
+        if p.startswith("assets/"):
             resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        elif path in ("", ".", "index.html") or path.endswith(".html"):
+        elif p in ("", ".", "index.html") or p.endswith(".html"):
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 
