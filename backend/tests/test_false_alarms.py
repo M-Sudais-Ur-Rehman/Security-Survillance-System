@@ -605,3 +605,74 @@ def test_very_sure_model_lying_wins_over_upright_looking_rules():
     assert not r._geometry_wins(1, "standing", "lying")
     assert not r._geometry_wins(1, "hands_up", "lying")
     assert r._geometry_wins(1, "running", "lying")
+
+
+def _run(frames, fs=(1280, 720)):
+    rec = ActionRecognizer()
+    rec.frame_size = fs
+    labels = []
+    for i, (bbox, k) in enumerate(frames):
+        d = Detection(1, bbox, 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    return labels
+
+
+def _squat(cx, top, h):
+    """Box spans [top, top+h]; shoulders at top+0.2h, hips at 0.55h, knees at hip level, feet below."""
+    k = _body(cx, top, h)
+    torso = 0.35 * h
+    hip = top + 0.55 * h
+    k[13:15, 1] = hip + 0.05 * torso
+    k[13, 0], k[14, 0] = cx - 0.4 * torso, cx + 0.4 * torso
+    k[15:17, 1] = hip + 0.6 * torso
+    return k
+
+
+def test_squatting_is_recognised():
+    labels = _run([((400, 300, 500, 300 + 160), _squat(450, 300, 160))] * 12)
+    assert labels[-1] == "squatting", labels
+
+
+def test_bending_forward_is_picking_up():
+    frames = []
+    for _ in range(12):
+        h = 240.0
+        k = _body(450, 200, h)
+        hip = 200 + 0.55 * h
+        k[5:7, 0] = 450 + 0.3 * h  # shoulders far forward: torso ~60 degrees
+        k[5:7, 1] = hip - 0.17 * h
+        k[0] = (450 + 0.4 * h, hip - 0.15 * h, 0.9)
+        frames.append(((400, 200, 560, 200 + h), k))
+    labels = _run(frames)
+    assert labels[-1] == "picking_up", labels
+
+
+def test_jump_is_recognised_and_standing_still_is_not():
+    frames = []
+    for i in range(14):
+        lift = 45.0 if i in (6, 7) else 20.0 if i in (5, 8) else 0.0
+        top = 200 - lift
+        frames.append(((400, top, 500, top + 300), _body(450, top, 300)))
+    labels = _run(frames)
+    assert "jumping" in labels[6:], labels
+    still = _run([((400, 200, 500, 500), _body(450, 200, 300))] * 14)
+    assert "jumping" not in still
+
+
+def test_kick_is_recognised_but_walking_is_not():
+    frames = []
+    for i in range(10):
+        k = _body(450, 200, 300)
+        if i in (6, 7):
+            k[16] = (520, 200 + 0.6 * 300, 0.9)  # right foot swung up to hip height
+        frames.append(((400, 200, 540, 500), k))
+    labels = _run(frames)
+    assert "kicking" in labels, labels
+    walk = []
+    for i in range(20):
+        k = _body(400 + 10 * i, 200, 300)
+        k[15, 0] += 20 * (1 if i % 2 else -1)
+        k[16, 0] -= 20 * (1 if i % 2 else -1)
+        walk.append(((350 + 10 * i, 200, 450 + 10 * i, 500), k))
+    assert "kicking" not in _run(walk)
