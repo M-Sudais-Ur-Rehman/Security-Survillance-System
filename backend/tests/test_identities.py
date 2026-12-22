@@ -11,6 +11,15 @@ from app.ml.types import Detection
 RNG = np.random.default_rng(7)
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_assign_delay(monkeypatch):
+    """Most tests check matching logic, not the waiting time before a new number (tested on its own below)."""
+    monkeypatch.setattr(settings, "reid_assign_delay_s", 0.0)
+
+
 class _NoBody:
     session = None
 
@@ -413,3 +422,26 @@ def test_continuity_number_without_a_face_is_corrected_when_the_face_matches_som
         r.observe(1, "cam1", [d], None, 9522 + i * 0.2)
         labels.append(d.global_id)
     assert labels[0] == f"G{friend}" and labels[-1] == f"G{mine}"
+
+
+def test_new_number_waits_for_evidence_and_a_returning_person_gets_the_old_one(monkeypatch):
+    """User, 2026-12-22: better a number 3-4 s late than a new one. Someone coming back whose face matches only
+    moderately at first still gets their old number, because the face is gathered before a new one is made."""
+    monkeypatch.setattr(settings, "reid_assign_delay_s", 3.0)
+    r = new_reid()
+    me = person()
+    for i in range(20):
+        d = det(1, noisy(me))
+        r.observe(1, "cam1", [d], None, 10000 + i * 0.2)
+    mine = r.tracks[(1, 1)].gid
+    assert d.global_id == f"G{mine}"
+    # back after 30 s, much later than continuity; the first faces are poor (side view)
+    labels = []
+    for i in range(20):
+        emb = blend(me, person(), 0.45) if i < 3 else noisy(me, 0.08)
+        d = det(2, emb)
+        r.observe(1, "cam1", [d], None, 10034 + i * 0.2)
+        labels.append(d.global_id)
+    assert labels[0] is None  # still checking
+    assert all(l in (None, f"G{mine}") for l in labels), labels
+    assert labels[-1] == f"G{mine}"
