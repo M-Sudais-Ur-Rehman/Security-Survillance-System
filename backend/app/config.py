@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     reid_body_recent_threshold: float = 0.45  # weaker body match accepted for people who left this camera recently
     reid_recent_seconds: float = 60.0
     reid_face_reject: float = 0.10      # a body match is refused when the faces are this dissimilar
+    upper_body_sitting: bool = True     # "sitting" from the upper body when the legs are hidden by a sofa or desk
     reid_window_minutes: float = 30.0   # live tracks bind to an identity seen within this window first
     # Persistent identities + duplicate detection (app/ml/reid.py, app/api/identities.py)
     identity_retention_days: float = 30.0        # identities are re-matched (by face) for this long

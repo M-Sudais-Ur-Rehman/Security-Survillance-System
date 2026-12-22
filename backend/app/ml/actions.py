@@ -336,13 +336,26 @@ class ActionRecognizer:
         """Sitting with the legs hidden by a sofa or desk: the hips show, the knees don't, the torso is upright
         and still, and the box ends just below the hips, though not at the picture's bottom edge (there the legs
         are simply out of view). Someone standing behind a counter looks the same, which is why the hips must
-        also have been still for a second."""
+        also have been still for a second.
+
+        2026-12-22 replay: a person standing close to the phone, cut at mid-thigh with the box ending at 88-95% of
+        the picture, a face filling the frame, and a thin box on a pile of jackets all passed the first version.
+        So the box must end well above the bottom edge, be a mid-sized person, and have normal shoulders."""
+        from ..config import settings
+        if not settings.upper_body_sitting or self.frame_size is None:
+            return False
         if hip is None or sh is None or torso_angle is None or torso_angle > 25:
             return False
-        if self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95:
+        fh = self.frame_size[1]
+        if d.bbox[3] > fh * 0.92 or not (0.2 * fh <= d.height <= 0.55 * fh):
             return False
         torso = float(np.linalg.norm(sh - hip))
         if torso <= 0 or (d.bbox[3] - hip[1]) / torso > SEATED_HIDDEN_HIP:
+            return False
+        ls, rs = _pt(kp, L_SHOULDER), _pt(kp, R_SHOULDER)
+        if ls is None or rs is None or not (0.35 <= abs(ls[0] - rs[0]) / torso <= 1.3):
+            return False
+        if _pt(kp, NOSE) is None or (d.bbox[2] - d.bbox[0]) < 0.25 * d.height:
             return False
         h = self.history[d.track_id]
         if len(h) < 4 or h[-1][0] - h[0][0] < 1.0:

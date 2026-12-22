@@ -522,6 +522,7 @@ def _upper(cx, top, h, hip_frac=0.85):
     k[13:17, 2] = 0.0
     k[11:13, 1] = top + hip_frac * h
     k[5:7, 1] = top + 0.25 * h
+    k[5, 0], k[6, 0] = cx - 0.15 * h, cx + 0.15 * h  # shoulders 0.5 torso lengths apart
     k[9:11, 1] = top + 0.7 * h
     return k
 
@@ -536,6 +537,16 @@ def test_sitting_behind_a_sofa_is_recognised_from_the_upper_body():
         labels.append(d.action)
     assert labels[-1] == "sitting", labels
     assert labels[0] == "unknown"  # not before the hips have been still for a second
+
+
+def test_standing_close_cut_at_the_thighs_is_not_sitting():
+    """2026-12-22 replay: standing close in front of the phone, the box ends at ~90% of the picture."""
+    rec = ActionRecognizer()
+    rec.frame_size = (720, 1280)
+    for i in range(15):
+        d = Detection(1, (200, 300, 520, 1150), 0.9, _upper(360, 300, 850))
+        rec([d], 1000 + i / 5)
+    assert d.action != "sitting"
 
 
 def test_upper_body_cut_by_the_picture_edge_stays_unknown():
