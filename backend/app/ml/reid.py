@@ -612,7 +612,9 @@ class GlobalReID:
         # A new number only after the track has had a few seconds to show its face or body: the number appears a
         # little later, but someone coming back is matched to their old number instead of getting a fresh one
         # (user, 2026-12-22: "it can be 3-4 s late").
-        waiting = d.person_id is None and now - t.first_seen < settings.reid_assign_delay_s
+        # Enough evidence (several faces or body crops) ends the wait early.
+        waiting = (d.person_id is None and now - t.first_seen < settings.reid_assign_delay_s
+                   and len(t.faces) < MIN_FACE_OBS + 1 and len(t.bodies) < MIN_BODY_OBS + 2)
         if gid is None and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
             gid, score, via, info = self._match(t, busy, now, device_id)
             if gid is None and not waiting and d.person_id is None:
