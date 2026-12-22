@@ -130,6 +130,10 @@ class TrackBuffer:
         return make_window(frames) if len(frames) >= 2 else None
 
 
+MODEL_SURE_DOWN = 0.8   # model probability of lying/falling that can overrule an upright-looking rule posture
+MODEL_SURE_FRAMES = 5   # ... when held this many analysed frames in a row (~1 s at 5 fps)
+
+
 class LearnedActionRecognizer:
     def __init__(self, device_id: int | None = None) -> None:
         self.device_id = device_id
@@ -137,6 +141,7 @@ class LearnedActionRecognizer:
         self.tracks = TrackBuffer()
         self.smooth: dict[int, np.ndarray] = {}
         self.stable = LabelStabilizer(settings.action_hold_frames)
+        self.sure_down: dict[int, int] = {}  # track -> consecutive frames the model was very sure of lying/falling
         self.version: int | None = None
         self.pseudo = PseudoLabeler("action")
 
@@ -168,6 +173,8 @@ class LearnedActionRecognizer:
                     rule = d.action
                     d.action, d.action_conf = clf.classes[i], float(s[i])
                     d.rule_action, d.model_action = rule, d.action
+                    sure = d.action in ("lying", "falling") and d.action_conf >= MODEL_SURE_DOWN
+                    self.sure_down[d.track_id] = self.sure_down.get(d.track_id, 0) + 1 if sure else 0
                     if self._geometry_wins(d.track_id, rule, d.action):
                         d.action = rule
                         d.action_conf = float(s[clf.classes.index(rule)]) if rule in clf.classes else None
@@ -191,6 +198,13 @@ class LearnedActionRecognizer:
           the neck in pain, a phone call) was reported as a punch.
         * a lying label on someone who is walking across the frame is a model error."""
         if rule is None or rule == learned:
+            return False
+        if learned in ("lying", "falling") and self.sure_down.get(tid, 0) >= MODEL_SURE_FRAMES \
+                and rule in ("standing", "walking", "hands_up", "sitting", "kneeling", "unknown") \
+                and self.rules.speed_parts(tid)[0] < 0.4:
+            # 2026-12-22 test: lying on the floor with the feet towards a low phone looks upright to the rules
+            # (foreshortened torso, arms up read as hands_up), while the model said lying at 0.9+. A very sure
+            # model held for a second, on someone not travelling across the picture, wins.
             return False
         if learned == "other":  # the model only knows "something harmless"; the rules say which posture
             return True

@@ -592,3 +592,16 @@ def test_hand_on_shoulder_is_touching():
         b = Detection(2, (360, 200, 480, 500), 0.9, _upper(420, 200, 300))
         types2 += [e.type for e in det2([a, b], 1000 + i / 5)]
     assert "touching" not in types2
+
+
+def test_very_sure_model_lying_wins_over_upright_looking_rules():
+    """2026-12-22: lying with the feet towards a low phone: rules saw standing/hands_up, the model lying 0.9+."""
+    from app.ml.learning.live import MODEL_SURE_FRAMES, LearnedActionRecognizer
+    r = LearnedActionRecognizer()
+    r.rules.torso_tilt[1] = 10.0
+    r.rules.posture_sure[1] = True
+    assert r._geometry_wins(1, "standing", "lying")  # a brief or unsure model guess is still overruled
+    r.sure_down[1] = MODEL_SURE_FRAMES
+    assert not r._geometry_wins(1, "standing", "lying")
+    assert not r._geometry_wins(1, "hands_up", "lying")
+    assert r._geometry_wins(1, "running", "lying")
