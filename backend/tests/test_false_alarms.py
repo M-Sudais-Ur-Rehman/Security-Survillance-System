@@ -469,8 +469,8 @@ def test_seated_facing_the_camera_is_sitting():
         k[5] = (cx - 30, sh_y, 0.9); k[6] = (cx + 30, sh_y, 0.9)
         k[9] = (cx - 25, hip_y - 10, 0.9); k[10] = (cx + 25, hip_y - 10, 0.9)
         k[11] = (cx - 18, hip_y, 0.9); k[12] = (cx + 18, hip_y, 0.9)
-        k[13] = (cx - 28, hip_y + 0.61 * torso, 0.9); k[14] = (cx + 28, hip_y + 0.62 * torso, 0.9)  # measured, slouched
-        k[15] = (cx - 30, hip_y + 1.12 * torso, 0.9); k[16] = (cx + 30, hip_y + 1.15 * torso, 0.9)
+        k[13] = (cx - 28, hip_y + 0.52 * torso, 0.9); k[14] = (cx + 28, hip_y + 0.53 * torso, 0.9)  # measured, upright seat
+        k[15] = (cx - 30, hip_y + 1.37 * torso, 0.9); k[16] = (cx + 30, hip_y + 1.38 * torso, 0.9)
         d = Detection(1, _box(k), 0.9, k)
         rec([d], 1000 + i / 10)
     assert d.action == "sitting"
@@ -498,3 +498,19 @@ def test_ceiling_fan_sized_box_gets_no_posture():
         d = Detection(5, (600, 20, 640, 60), 0.6, k)
         rec([d], 1000 + i / 10)
         assert d.action == "unknown"
+
+
+def test_walking_with_foreshortened_legs_is_not_frontal_sitting():
+    """2026-12-22 replay: walking towards a chest-height phone has knee drops of 0.59-0.73 torso lengths."""
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    labels = []
+    for i in range(20):
+        h = 300.0
+        cx = 400 + 15 * i
+        k = _body(cx, 100, h)
+        k[13:15, 1] = 100 + 0.55 * h + 0.6 * 0.35 * h  # knee 0.6 torso lengths below the hip
+        d = Detection(1, (cx - 50, 100, cx + 50, 100 + h), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "sitting" not in labels[5:], labels

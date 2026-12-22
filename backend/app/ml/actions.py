@@ -29,7 +29,7 @@ PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso l
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
 MIN_PERSON_FRAC = 0.08   # a "person" box shorter than this share of the picture can't be judged (ceiling fan, far away)
 RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
-FRONTAL_SEAT_DROP = 0.68  # knee less than this many torso lengths below the hip (both legs) = seated facing us
+FRONTAL_SEAT_DROP = 0.56  # knee less than this many torso lengths below the hip (both legs) = seated facing us
 FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
 
@@ -286,6 +286,9 @@ class ActionRecognizer:
             return "kneeling"
         floor = not cut and self._on_floor(hip, d.bbox, torso_angle)
         sitting, sure = self._sitting(kp, sh, hip, ank, torso_angle)
+        if not sitting and torso_angle is not None and torso_angle < 35 and spd <= 0.2 \
+                and not self.stepping(d.track_id) and sh is not None and hip is not None:
+            sitting = self._frontal_seat(kp, float(np.linalg.norm(sh - hip)))
         if floor or (sitting and spd <= 0.5):  # people do not travel across the room while seated
             self.posture_sure[d.track_id] = sure or floor
             return "sitting"
@@ -303,9 +306,9 @@ class ActionRecognizer:
     def _frontal_seat(kp, torso: float) -> bool:
         """Seated, facing the camera: the thighs point at the lens, so in the picture each knee sits only a little
         below its hip. Standing, the knee is about 0.8 torso lengths below the hip.
-        Measured on the 2026-12-22 phone test (knee drop / torso): upright on a chair 0.51-0.53, slouched with the
-        feet forward 0.61-0.62, standing 0.78-0.79. Both legs must agree: in a walking stride the back leg's knee
-        stays low."""
+        Measured on 2026-12-22 phone tests (knee drop / torso): upright on a chair 0.31-0.53, slouched 0.61; standing
+        or walking 0.59-0.79 (phone at chest height foreshortens standing legs too). So the cut is 0.56, both legs
+        must agree, and the caller also requires the hips to be still (walking frames move)."""
         drops = []
         for hi, ki in ((L_HIP, L_KNEE), (R_HIP, R_KNEE)):
             hip, knee = _pt(kp, hi), _pt(kp, ki)
@@ -367,8 +370,6 @@ class ActionRecognizer:
             knee = sum(knees) / len(knees) if knees else None
             short = all(g[1] / torso < 0.45 for g in legs)
             if thigh_ang > 50 or (knee is not None and knee < 125 and len(knees) == len(legs)) or short:
-                return True, len(legs) == 2
-            if ActionRecognizer._frontal_seat(kp, torso):
                 return True, len(legs) == 2
             if thigh_ang < 30 and (knee is None or knee > 150):
                 return False, len(legs) == 2 and knee is not None
