@@ -27,6 +27,7 @@ def _mid(a, b):
 PUNCH_WRIST_SPEED = 3.0  # body-heights/s
 PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso lengths from the neck
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
+MIN_PERSON_FRAC = 0.08   # a "person" box shorter than this share of the picture can't be judged (ceiling fan, far away)
 RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
 FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
@@ -53,6 +54,15 @@ def full_body(kp) -> bool:
     hips = _pt(kp, L_HIP) is not None or _pt(kp, R_HIP) is not None
     knees = _pt(kp, L_KNEE) is not None or _pt(kp, R_KNEE) is not None
     return hips and knees
+
+
+def too_small(d: Detection, frame_size: tuple[int, int] | None) -> bool:
+    """Box too small (or too square and small) to be a person whose posture can be judged.
+    2026-12-22 phone test: a ceiling fan (40x40 px boxes at the top of a 720p picture) was detected as a person,
+    got person numbers and was shown "lying", raising fall alerts."""
+    if d.source != "body" or frame_size is None:
+        return False
+    return d.height < MIN_PERSON_FRAC * frame_size[1]
 
 
 def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
@@ -228,6 +238,8 @@ class ActionRecognizer:
         hist = self.history[d.track_id]
         self.posture_sure[d.track_id] = False
         self.torso_tilt[d.track_id] = torso_angle
+        if too_small(d, self.frame_size):
+            return "unknown"
         if not full_body(kp):
             # upper body only: no posture can be judged. Arm actions still can.
             if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
@@ -287,6 +299,24 @@ class ActionRecognizer:
         return "standing"
 
     @staticmethod
+    def _frontal_seat(kp, torso: float) -> bool:
+        """Seated, facing the camera: the thighs point at the lens, so the knees sit only a little below the hips
+        in the picture while the shins hang down to the feet. Standing, the knee is about a torso length below the
+        hip. (2026-12-22 phone test: sitting on a chair facing the phone was shown as standing.)"""
+        drops = []
+        for hi, ki, ai in ((L_HIP, L_KNEE, L_ANKLE), (R_HIP, R_KNEE, R_ANKLE)):
+            hip, knee, ank = _pt(kp, hi), _pt(kp, ki), _pt(kp, ai)
+            if hip is None or knee is None or ank is None:
+                continue
+            drops.append(((knee[1] - hip[1]) / torso, (ank[1] - knee[1]) / torso))
+        if not drops:
+            return False
+        thigh = sum(a for a, _ in drops) / len(drops)
+        shin = sum(b for _, b in drops) / len(drops)
+        # standing seen from above shortens thigh and shin alike (ratio ~1); a frontal seat only shortens the thigh
+        return thigh < 0.55 and shin > max(0.7, 1.8 * thigh)
+
+    @staticmethod
     def _on_floor(hip, bbox, torso_angle) -> bool:
         """Sitting on the floor: upright torso with the hips almost at the bottom of the box. A standing person's
         hips are about half-way up, and someone sitting on a chair still has their lower legs below the hips."""
@@ -339,6 +369,8 @@ class ActionRecognizer:
             knee = sum(knees) / len(knees) if knees else None
             short = all(g[1] / torso < 0.45 for g in legs)
             if thigh_ang > 50 or (knee is not None and knee < 125 and len(knees) == len(legs)) or short:
+                return True, len(legs) == 2
+            if ActionRecognizer._frontal_seat(kp, torso):
                 return True, len(legs) == 2
             if thigh_ang < 30 and (knee is None or knee > 150):
                 return False, len(legs) == 2 and knee is not None
