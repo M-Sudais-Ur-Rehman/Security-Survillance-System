@@ -131,7 +131,7 @@ class TrackBuffer:
 
 
 MODEL_SURE_DOWN = 0.8   # model probability of lying/falling that can overrule an upright-looking rule posture
-MODEL_SURE_FRAMES = 5   # ... when held this many analysed frames in a row (~1 s at 5 fps)
+MODEL_SURE_FRAMES = 25  # ... when held this many analysed frames in a row (~2.5 s; shorter runs were false on replays)
 
 
 class LearnedActionRecognizer:
