@@ -390,3 +390,26 @@ def test_duplicate_boxes_of_one_person_are_not_marked_different_people():
                               Detection(track_id=2, bbox=(105, 55, 195, 290), conf=0.9)], None, 9000 + i * 0.2)
     a, b = r.tracks[(1, 1)].gid, r.tracks[(1, 2)].gid
     assert a != b and b not in r.ids[a].distinct
+
+
+def test_continuity_number_without_a_face_is_corrected_when_the_face_matches_someone():
+    """1406 replay: a friend (never showed a face) left, the user walked in at once and took the friend's
+    number. When the user's face shows and matches their own earlier number, the track switches to it."""
+    r = new_reid()
+    me = person()
+    for i in range(6):  # the user, seen earlier with a face
+        d = Detection(track_id=1, bbox=(600, 50, 660, 250), conf=0.9)
+        d.face_embedding = noisy(me)
+        r.observe(1, "cam1", [d], None, 9500 + i * 0.2)
+    mine = r.tracks[(1, 1)].gid
+    for i in range(6):  # the friend, no face
+        r.observe(1, "cam1", [Detection(track_id=2, bbox=(100, 50, 160, 250), conf=0.9)], None, 9520 + i * 0.2)
+    friend = r.tracks[(1, 2)].gid
+    assert friend != mine
+    labels = []
+    for i in range(6):
+        d = Detection(track_id=3, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(me)
+        r.observe(1, "cam1", [d], None, 9522 + i * 0.2)
+        labels.append(d.global_id)
+    assert labels[0] == f"G{friend}" and labels[-1] == f"G{mine}"

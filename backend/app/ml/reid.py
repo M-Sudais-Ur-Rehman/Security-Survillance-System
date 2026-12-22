@@ -186,6 +186,7 @@ class _Track:
     last_seen: float = 0.0
     n: int = 0                 # frames this track was observed
     last_box: tuple[float, float, float] | None = None  # (cx, cy, height) at last sighting, for continuity
+    edge: str | None = None    # "left" / "right" when the box touches that side of the picture
     provisional: bool = False  # numbered before there was evidence to look for an earlier identity
     unverified: bool = False   # number carried over by position only (continuity): checked against the face first
     refused: set = field(default_factory=set)  # numbers this track's face showed it is not
@@ -330,6 +331,8 @@ class GlobalReID:
                 t.n += 1
                 x1, y1, x2, y2 = d.bbox
                 t.last_box = ((x1 + x2) / 2, (y1 + y2) / 2, max(y2 - y1, 1.0))
+                fw = img.shape[1] if img is not None else None
+                t.edge = "left" if x1 <= 2 else "right" if fw is not None and x2 >= fw - 3 else None
                 emb = getattr(d, "face_embedding", None)
                 if emb is not None:
                     t.faces = (t.faces + [emb])[-MAX_TRACK_OBS:]
@@ -354,7 +357,7 @@ class GlobalReID:
                     if t.gid not in self.ids:
                         t.gid = None
                 if t.gid is not None and t.unverified:
-                    self._verify_continuity(key, t, d.person_id)
+                    self._verify_continuity(key, t, d.person_id, now)
                 if t.gid is not None and t.provisional and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
                     self._relink(key, t, device_id, now)
                 if t.gid is None:
@@ -434,6 +437,8 @@ class GlobalReID:
             if person_id is not None and g.person_id is not None and g.person_id != person_id:
                 continue  # the face already says this is another enrolled person
             ox, oy, oh = o.last_box
+            if t.edge is not None and o.edge != t.edge:
+                continue  # walking in at the side of the picture is a new arrival, not the person who left mid-frame
             if not 0.6 <= h / max(oh, 1.0) <= 1.6:
                 continue  # an arm or ear close-up is not the whole person who just left (2026-12-22 replays)
             if self._someone_near(key, (ox, oy, oh), now):
@@ -459,7 +464,7 @@ class GlobalReID:
                 return True
         return False
 
-    def _verify_continuity(self, key, t: _Track, person_id: int | None = None) -> None:
+    def _verify_continuity(self, key, t: _Track, person_id: int | None = None, now: float = 0.0) -> None:
         """A number carried over by position alone can be wrong: on 2026-12-22 one person stood up and a friend sat
         down where they had been, and the friend got their number. Once the new track shows a face, compare it with
         the identity's face; a clear mismatch drops the number (the track is then matched afresh)."""
@@ -472,6 +477,19 @@ class GlobalReID:
             g.active.discard(key)
             t.refused.add(g.gid)
             t.gid, t.unverified = None, False
+            return
+        if len(t.faces) >= MIN_FACE_OBS and g.face_sig is None:
+            # nothing to compare with (the number was given before any face showed): if the face matches another
+            # number, this track is that person; switch to it (the two numbers stay separate)
+            match, score, via, _ = self._match(t, self._busy(key, key[0], now) | {g.gid}, now, key[0])
+            if match is not None and via == "face":
+                log.info("reid %s/%s: %s -> %s (continuity corrected by face %.2f)", key[0], key[1], g.label,
+                         self.ids[match].label, score)
+                g.active.discard(key)
+                t.refused.add(g.gid)
+                t.gid = match
+                self.ids[match].active.add(key)
+            t.unverified = False
             return
         if len(t.faces) >= MIN_FACE_OBS:
             sig = _norm(np.mean(t.faces, axis=0))
