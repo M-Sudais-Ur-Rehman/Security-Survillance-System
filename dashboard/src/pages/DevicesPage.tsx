@@ -50,8 +50,9 @@ function PairModal({ d, onClose }: { d: Dev | null; onClose: () => void }) {
             <Input defaultValue={host ?? ""} placeholder="192.168.1.20:8000" onBlur={(e) => setPrefs({ sensorHost: e.target.value.trim() })} />
           </Field>
         </div>
-        <div className="flex w-full items-center gap-2 rounded-lg border border-line bg-bg-soft px-3 py-2">
-          <code className="flex-1 truncate text-left text-xs text-slate-300">{url}</code>
+        <div className="flex w-full items-start gap-2 rounded-lg border border-line bg-bg-soft px-3 py-2">
+          {/* the whole link, wrapped: a cut-off link can't be typed into a phone */}
+          <code className="min-w-0 flex-1 select-all break-all text-left text-xs leading-relaxed text-slate-300">{url}</code>
           <button aria-label="Copy link" onClick={() => { navigator.clipboard?.writeText(url); toast.success("Link copied"); }} className="text-slate-400 hover:text-brand"><Copy size={15} /></button>
         </div>
         <ol className="w-full list-decimal space-y-1 pl-5 text-left text-sm text-slate-400">
