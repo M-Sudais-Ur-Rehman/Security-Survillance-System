@@ -105,7 +105,7 @@ def _body(cx, top, h, hip_frac=0.55, wrist_y=None, tilt=0.0):
     k[5:7, 1] = top + 0.2 * h
     k[5:7, 0] = cx + tilt
     k[11:13, 1] = hip
-    k[13:15, 1] = top + 0.78 * h
+    k[13:15, 1] = top + 0.82 * h  # knee ~0.8 torso lengths below the hip, as measured on a real standing person
     k[15:17, 1] = top + h
     k[9:11, 1] = hip + 0.05 * h if wrist_y is None else wrist_y
     return k
@@ -353,7 +353,8 @@ def _kneel(cx=200.0, top=100.0, torso=100.0):
     k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
     k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
     k[13] = (cx - 14, hip_y + 80, 0.9); k[14] = (cx + 14, hip_y + 80, 0.9)
-    k[15, 2] = k[16, 2] = 0.1  # ankles hidden behind the knees
+    k[15] = (cx - 20, hip_y + 84, 0.9)  # one shin seen lying flat behind the knee
+    k[16, 2] = 0.1                      # the other ankle hidden
     return k
 
 
@@ -431,3 +432,85 @@ def test_blur_gate_flags_only_frames_much_blurrier_than_usual():
     assert flags[8] is True and flags[9] is False
     assert flags[11:16] == [True] * 5
     assert flags[16] is False  # a long blurred stretch becomes the new normal
+
+
+def test_feet_hidden_is_not_kneeling():
+    """2026-12-22 live replay: standing/walking people with hidden feet read as kneeling 14% of the time."""
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel()
+        k[15, 2] = k[16, 2] = 0.1  # no ankle visible: could just as well be standing behind a desk
+        d = Detection(1, (170, 90, 230, k[13, 1] + 8), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action != "kneeling"
+
+
+def test_learned_fall_on_an_upright_torso_is_overruled():
+    from app.ml.learning.live import LearnedActionRecognizer
+    r = LearnedActionRecognizer()
+    for i in range(5):
+        k = _body(200, 100, 300)
+        k[15, 2] = k[16, 2] = 0.1  # feet unclear: the rules aren't "sure" of the posture
+        r.rules([Detection(1, (150, 100, 250, 400), 0.9, k)], 1000 + i / 10)
+    assert r._geometry_wins(1, "standing", "falling")
+    assert r._geometry_wins(1, "walking", "lying")
+    r.rules.torso_tilt[1] = 70.0  # torso horizontal: the model may be right
+    assert not r._geometry_wins(1, "standing", "falling")
+def test_seated_facing_the_camera_is_sitting():
+    """2026-12-22 phone test: sitting on a chair facing the phone was shown as standing."""
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    for i in range(20):
+        k = np.zeros((17, 3)); k[:, 2] = 0.9
+        cx, top, torso = 600.0, 150.0, 140.0
+        sh_y, hip_y = top + 0.3 * torso, top + 1.3 * torso
+        k[0] = (cx, top, 0.9)
+        k[5] = (cx - 30, sh_y, 0.9); k[6] = (cx + 30, sh_y, 0.9)
+        k[9] = (cx - 25, hip_y - 10, 0.9); k[10] = (cx + 25, hip_y - 10, 0.9)
+        k[11] = (cx - 18, hip_y, 0.9); k[12] = (cx + 18, hip_y, 0.9)
+        k[13] = (cx - 28, hip_y + 0.52 * torso, 0.9); k[14] = (cx + 28, hip_y + 0.53 * torso, 0.9)  # measured, upright seat
+        k[15] = (cx - 30, hip_y + 1.37 * torso, 0.9); k[16] = (cx + 30, hip_y + 1.38 * torso, 0.9)
+        d = Detection(1, _box(k), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "sitting"
+
+
+def test_standing_seen_from_above_is_not_frontal_sitting():
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    for i in range(20):
+        k = _body(600, 100, 300)
+        k[13:15, 1] = 100 + 0.83 * 300  # high camera: knee 0.8 torso lengths below the hip (measured standing 0.78)
+        k[15:17, 1] = 100 + 1.06 * 300
+        d = Detection(1, (550, 100, 650, 100 + 1.06 * 300 + 5), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action == "standing"
+
+
+def test_ceiling_fan_sized_box_gets_no_posture():
+    """2026-12-22: a ceiling fan (about 40x40 px in a 720p picture) was shown "lying" and raised fall alerts."""
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    for i in range(20):
+        k = np.zeros((17, 3)); k[:, 2] = 0.6
+        k[:, 0] = np.linspace(600, 640, 17); k[:, 1] = 30 + (np.arange(17) % 3)
+        d = Detection(5, (600, 20, 640, 60), 0.6, k)
+        rec([d], 1000 + i / 10)
+        assert d.action == "unknown"
+
+
+def test_walking_with_foreshortened_legs_is_not_frontal_sitting():
+    """2026-12-22 replay: walking towards a chest-height phone has knee drops of 0.59-0.73 torso lengths."""
+    rec = ActionRecognizer()
+    rec.frame_size = (1280, 720)
+    labels = []
+    for i in range(20):
+        h = 300.0
+        cx = 400 + 15 * i
+        k = _body(cx, 100, h)
+        k[13:15, 1] = 100 + 0.55 * h + 0.6 * 0.35 * h  # knee 0.6 torso lengths below the hip
+        d = Detection(1, (cx - 50, 100, cx + 50, 100 + h), 0.9, k)
+        rec([d], 1000 + i / 10)
+        labels.append(d.action)
+    assert "sitting" not in labels[5:], labels

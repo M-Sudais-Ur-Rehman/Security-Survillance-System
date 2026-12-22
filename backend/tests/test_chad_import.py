@@ -13,7 +13,7 @@ def _person(cx, top=100.0, h=200.0):
     k[0, 1] = top + 0.05 * h
     k[5:7, 1] = top + 0.2 * h
     k[11:13, 1] = top + 0.55 * h
-    k[13:15, 1] = top + 0.78 * h
+    k[13:15, 1] = top + 0.82 * h
     k[15:17, 1] = top + h
     k[9:11, 1] = top + 0.6 * h
     return [np.array([cx - h / 4, top, h / 2, h], np.float32), k]

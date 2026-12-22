@@ -27,7 +27,9 @@ def _mid(a, b):
 PUNCH_WRIST_SPEED = 3.0  # body-heights/s
 PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso lengths from the neck
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
+MIN_PERSON_FRAC = 0.08   # a "person" box shorter than this share of the picture can't be judged (ceiling fan, far away)
 RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
+FRONTAL_SEAT_DROP = 0.56  # knee less than this many torso lengths below the hip (both legs) = seated facing us
 FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
 
@@ -55,6 +57,15 @@ def full_body(kp) -> bool:
     return hips and knees
 
 
+def too_small(d: Detection, frame_size: tuple[int, int] | None) -> bool:
+    """Box too small (or too square and small) to be a person whose posture can be judged.
+    2026-12-22 phone test: a ceiling fan (40x40 px boxes at the top of a 720p picture) was detected as a person,
+    got person numbers and was shown "lying", raising fall alerts."""
+    if d.source != "body" or frame_size is None:
+        return False
+    return d.height < MIN_PERSON_FRAC * frame_size[1]
+
+
 def leg_geometry(kp) -> list[tuple[float, float, float | None]]:
     """Per visible leg: (thigh angle from vertical, thigh length in px, knee angle or None).
     Knee angle 180 = straight leg, 90 = bent at a right angle (sitting on a chair)."""
@@ -76,6 +87,7 @@ class ActionRecognizer:
         self.last: dict[int, str] = {}  # track_id -> last action decided from a sharp frame
         self.frame_size: tuple[int, int] | None = None  # (w, h), set by the pipeline each frame
         self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
+        self.torso_tilt: dict[int, float | None] = {}  # track_id -> last torso angle from vertical (None = unseen)
 
     def speed(self, tid: int, window: float = 1.0) -> float:
         """Body speed in body-heights per second (scale-invariant): the larger of the two parts below."""
@@ -205,6 +217,7 @@ class ActionRecognizer:
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
             del self.history[tid]
             self.posture_sure.pop(tid, None)
+            self.torso_tilt.pop(tid, None)
             self.last.pop(tid, None)
 
     def classify(self, d: Detection) -> str:
@@ -225,6 +238,9 @@ class ActionRecognizer:
 
         hist = self.history[d.track_id]
         self.posture_sure[d.track_id] = False
+        self.torso_tilt[d.track_id] = torso_angle
+        if too_small(d, self.frame_size):
+            return "unknown"
         if not full_body(kp):
             # upper body only: no posture can be judged. Arm actions still can.
             if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
@@ -264,12 +280,15 @@ class ActionRecognizer:
         across, depth = self.speed_parts(d.track_id)
         spd = max(across, depth * 0.8)
         # a box cut off by the bottom edge of the picture says nothing about where the floor is
-        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.98
+        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95
         if not cut and self._kneeling(kp, d.bbox, torso_angle):
             self.posture_sure[d.track_id] = True
             return "kneeling"
         floor = not cut and self._on_floor(hip, d.bbox, torso_angle)
         sitting, sure = self._sitting(kp, sh, hip, ank, torso_angle)
+        if not sitting and torso_angle is not None and torso_angle < 35 and spd <= 0.2 \
+                and not self.stepping(d.track_id) and sh is not None and hip is not None:
+            sitting = self._frontal_seat(kp, float(np.linalg.norm(sh - hip)))
         if floor or (sitting and spd <= 0.5):  # people do not travel across the room while seated
             self.posture_sure[d.track_id] = sure or floor
             return "sitting"
@@ -282,6 +301,21 @@ class ActionRecognizer:
             return "walking"
         self.posture_sure[d.track_id] = sure
         return "standing"
+
+    @staticmethod
+    def _frontal_seat(kp, torso: float) -> bool:
+        """Seated, facing the camera: the thighs point at the lens, so in the picture each knee sits only a little
+        below its hip. Standing, the knee is about 0.8 torso lengths below the hip.
+        Measured on 2026-12-22 phone tests (knee drop / torso): upright on a chair 0.31-0.53, slouched 0.61; standing
+        or walking 0.59-0.79 (phone at chest height foreshortens standing legs too). So the cut is 0.56, both legs
+        must agree, and the caller also requires the hips to be still (walking frames move)."""
+        drops = []
+        for hi, ki in ((L_HIP, L_KNEE), (R_HIP, R_KNEE)):
+            hip, knee = _pt(kp, hi), _pt(kp, ki)
+            if hip is None or knee is None:
+                return False
+            drops.append((knee[1] - hip[1]) / torso)
+        return max(drops) < FRONTAL_SEAT_DROP
 
     @staticmethod
     def _on_floor(hip, bbox, torso_angle) -> bool:
@@ -308,11 +342,18 @@ class ActionRecognizer:
         if any((bbox[3] - k[1]) / h > 0.12 for k in knees):
             return False
         thigh = max(g[1] for g in legs)
+        seen = False
         for ai, k in ((L_ANKLE, _pt(kp, L_KNEE)), (R_ANKLE, _pt(kp, R_KNEE))):
             a = _pt(kp, ai)
-            if a is not None and k is not None and a[1] - k[1] > 0.5 * thigh:
+            if a is None or k is None:
+                continue
+            seen = True
+            if a[1] - k[1] > 0.5 * thigh:
                 return False  # this ankle hangs well below its knee: the leg is standing on it
-        return True
+        # Without a visible ankle there is no telling a kneeling person from a standing one whose feet are
+        # hidden (desk, cut off a little above the picture's edge): 14% of a standing/walking phone test read
+        # "kneeling" on 2026-12-22. Only call it when a shin is seen lying flat.
+        return seen
 
     @staticmethod
     def _sitting(kp, sh, hip, ank, torso_angle) -> tuple[bool, bool]:

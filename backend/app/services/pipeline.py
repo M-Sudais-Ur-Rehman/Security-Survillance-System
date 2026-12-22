@@ -45,6 +45,7 @@ from ..camera.stats import StreamStats
 from ..camera.tamper import TamperDetector
 from ..config import settings
 from ..db import SessionLocal
+from ..ml.actions import too_small
 from ..ml.learning.taxonomy import QUIET_ACTIONS
 from ..ml.types import DetectedEvent, Detection
 from ..models import PULLED_KINDS, Device, is_pulled
@@ -424,8 +425,11 @@ class DevicePipeline:
             if d.action not in QUIET_ACTIONS and pose_ok(d) and \
                     (d.action_conf is None or d.action_conf >= settings.event_min_conf(d.action)):
                 events.append(DetectedEvent("action", d.action, d.action_conf or d.conf, d.track_id, d.person_id))
-        events += self.interactions(dets, now)
-        events += self.anomalies(dets, now, (w, h))
+        # boxes too small to be judged (a ceiling fan, a speck far away) are still drawn, but raise no
+        # interaction, anomaly (fall, loitering) or person number
+        people = [d for d in dets if not too_small(d, (w, h))]
+        events += self.interactions(people, now)
+        events += self.anomalies(people, now, (w, h))
         for ev in events:  # keep the person's keypoint window so the label can be reviewed and learned from
             if ev.window is None and ev.track_id is not None and ev.category in ("action", "anomaly"):
                 ev.window, ev.task = self.actions.window(ev.track_id), "action"
@@ -433,7 +437,7 @@ class DevicePipeline:
         if settings.reid_enabled:
             from ..ml.reid import get_reid
             t = time.time()
-            events += get_reid().observe(self.device_id, self.name, dets + face_only, det_img, now)
+            events += get_reid().observe(self.device_id, self.name, people + face_only, det_img, now)
             self.timings["reid_ms"] = (time.time() - t) * 1000
         return dets + face_only, events, (w, h)
 
