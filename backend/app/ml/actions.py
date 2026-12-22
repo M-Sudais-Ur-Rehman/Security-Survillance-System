@@ -29,6 +29,7 @@ PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso l
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
 MIN_PERSON_FRAC = 0.08   # a "person" box shorter than this share of the picture can't be judged (ceiling fan, far away)
 RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
+FRONTAL_SEAT_DROP = 0.68  # knee less than this many torso lengths below the hip (both legs) = seated facing us
 FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
 
@@ -300,21 +301,18 @@ class ActionRecognizer:
 
     @staticmethod
     def _frontal_seat(kp, torso: float) -> bool:
-        """Seated, facing the camera: the thighs point at the lens, so the knees sit only a little below the hips
-        in the picture while the shins hang down to the feet. Standing, the knee is about a torso length below the
-        hip. (2026-12-22 phone test: sitting on a chair facing the phone was shown as standing.)"""
+        """Seated, facing the camera: the thighs point at the lens, so in the picture each knee sits only a little
+        below its hip. Standing, the knee is about 0.8 torso lengths below the hip.
+        Measured on the 2026-12-22 phone test (knee drop / torso): upright on a chair 0.51-0.53, slouched with the
+        feet forward 0.61-0.62, standing 0.78-0.79. Both legs must agree: in a walking stride the back leg's knee
+        stays low."""
         drops = []
-        for hi, ki, ai in ((L_HIP, L_KNEE, L_ANKLE), (R_HIP, R_KNEE, R_ANKLE)):
-            hip, knee, ank = _pt(kp, hi), _pt(kp, ki), _pt(kp, ai)
-            if hip is None or knee is None or ank is None:
-                continue
-            drops.append(((knee[1] - hip[1]) / torso, (ank[1] - knee[1]) / torso))
-        if not drops:
-            return False
-        thigh = sum(a for a, _ in drops) / len(drops)
-        shin = sum(b for _, b in drops) / len(drops)
-        # standing seen from above shortens thigh and shin alike (ratio ~1); a frontal seat only shortens the thigh
-        return thigh < 0.55 and shin > max(0.7, 1.8 * thigh)
+        for hi, ki in ((L_HIP, L_KNEE), (R_HIP, R_KNEE)):
+            hip, knee = _pt(kp, hi), _pt(kp, ki)
+            if hip is None or knee is None:
+                return False
+            drops.append((knee[1] - hip[1]) / torso)
+        return max(drops) < FRONTAL_SEAT_DROP
 
     @staticmethod
     def _on_floor(hip, bbox, torso_angle) -> bool:

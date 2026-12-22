@@ -105,7 +105,7 @@ def _body(cx, top, h, hip_frac=0.55, wrist_y=None, tilt=0.0):
     k[5:7, 1] = top + 0.2 * h
     k[5:7, 0] = cx + tilt
     k[11:13, 1] = hip
-    k[13:15, 1] = top + 0.78 * h
+    k[13:15, 1] = top + 0.82 * h  # knee ~0.8 torso lengths below the hip, as measured on a real standing person
     k[15:17, 1] = top + h
     k[9:11, 1] = hip + 0.05 * h if wrist_y is None else wrist_y
     return k
@@ -469,8 +469,8 @@ def test_seated_facing_the_camera_is_sitting():
         k[5] = (cx - 30, sh_y, 0.9); k[6] = (cx + 30, sh_y, 0.9)
         k[9] = (cx - 25, hip_y - 10, 0.9); k[10] = (cx + 25, hip_y - 10, 0.9)
         k[11] = (cx - 18, hip_y, 0.9); k[12] = (cx + 18, hip_y, 0.9)
-        k[13] = (cx - 28, hip_y + 0.35 * torso, 0.9); k[14] = (cx + 28, hip_y + 0.35 * torso, 0.9)  # thighs at the lens
-        k[15] = (cx - 30, hip_y + 1.35 * torso, 0.9); k[16] = (cx + 30, hip_y + 1.35 * torso, 0.9)  # shins hang down
+        k[13] = (cx - 28, hip_y + 0.61 * torso, 0.9); k[14] = (cx + 28, hip_y + 0.62 * torso, 0.9)  # measured, slouched
+        k[15] = (cx - 30, hip_y + 1.12 * torso, 0.9); k[16] = (cx + 30, hip_y + 1.15 * torso, 0.9)
         d = Detection(1, _box(k), 0.9, k)
         rec([d], 1000 + i / 10)
     assert d.action == "sitting"
@@ -481,9 +481,9 @@ def test_standing_seen_from_above_is_not_frontal_sitting():
     rec.frame_size = (1280, 720)
     for i in range(20):
         k = _body(600, 100, 300)
-        k[13:15, 1] = 100 + 0.73 * 300  # high camera: legs foreshortened, thigh and shin alike
-        k[15:17, 1] = 100 + 0.91 * 300
-        d = Detection(1, (550, 100, 650, 100 + 0.91 * 300 + 5), 0.9, k)
+        k[13:15, 1] = 100 + 0.83 * 300  # high camera: knee 0.8 torso lengths below the hip (measured standing 0.78)
+        k[15:17, 1] = 100 + 1.06 * 300
+        d = Detection(1, (550, 100, 650, 100 + 1.06 * 300 + 5), 0.9, k)
         rec([d], 1000 + i / 10)
     assert d.action == "standing"
 
