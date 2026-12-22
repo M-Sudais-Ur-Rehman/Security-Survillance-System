@@ -196,6 +196,8 @@ class LearnedActionRecognizer:
             return True
         if learned in POSTURES and rule in POSTURES:
             return self.rules.posture_sure.get(tid, False)
+        if rule == "using_phone" and learned in POSTURES | {"walking"}:
+            return True  # the model has no phone class; the rule sees the hand held at the ear
         if learned == "punching":
             return not self.rules.arm_extended(tid)
         if learned == "lying" and rule in ("walking", "running"):

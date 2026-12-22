@@ -333,7 +333,7 @@ def enroll_identity(gid: str, body: EnrollIn, db: Session = Depends(get_db),
     """Make an identity a known person: its face signatures become face-recognition enrolment, so it
     is recognised by name everywhere (and alert rules can target it). Refused with 409 if the face
     matches an already enrolled person, unless force=true."""
-    from .persons import duplicate_matches, reload_gallery
+    from .persons import consistency_problem, duplicate_matches, reload_gallery
     g = _live(_gid(gid))
     if g.person_id is not None and db.get(Person, g.person_id) is not None:
         raise HTTPException(400, f"{g.label} is already enrolled as person {g.person_id}")
@@ -352,6 +352,11 @@ def enroll_identity(gid: str, body: EnrollIn, db: Session = Depends(get_db),
         dups = duplicate_matches(sigs)
         if dups:
             raise HTTPException(409, {"message": "This face already matches an enrolled person", "duplicates": dups})
+        # the identity's sightings can hold more than one person (a number wrongly carried over): enrolling them
+        # all made one name match several people on 2026-12-22
+        mixed = consistency_problem(sigs)
+        if mixed:
+            raise HTTPException(409, {"message": mixed, "duplicates": [], "consistency": mixed})
     name = (body.name or g.name or "").strip()
     if not name:
         raise HTTPException(422, "give the person a name")

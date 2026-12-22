@@ -58,6 +58,9 @@ def duplicate_matches(embs: list[np.ndarray], exclude: int | None = None,
     return sorted(best.values(), key=lambda m: -m["similarity"])
 
 
+CONSISTENCY_MIN = 0.3  # same person: 0.72-0.95 on the live enrolments; the mixed set of 2026-12-22 had 0.25
+
+
 def consistency_problem(embs: list[np.ndarray]) -> str | None:
     """Photos of one enrolment should show one person: a pair far below the match threshold means
     someone else is in the set (a classic cause of false matches later)."""
@@ -66,7 +69,7 @@ def consistency_problem(embs: list[np.ndarray]) -> str | None:
     m = np.stack([e / (np.linalg.norm(e) + 1e-9) for e in embs])
     sim = m @ m.T
     worst = float(sim[np.triu_indices(len(embs), 1)].min())
-    if worst < 0.2:
+    if worst < CONSISTENCY_MIN:
         return f"the photos seem to show different people (lowest similarity {worst:.2f})"
     return None
 

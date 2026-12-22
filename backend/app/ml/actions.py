@@ -29,6 +29,8 @@ PUNCH_REACH = 0.6        # a punch ends with the fist at least this many torso l
 POSTURES = frozenset({"standing", "sitting", "lying", "kneeling"})
 MIN_PERSON_FRAC = 0.08   # a "person" box shorter than this share of the picture can't be judged (ceiling fan, far away)
 RUN_SPEED = 1.2          # body-heights/s of the hips across the picture
+SEATED_HIDDEN_HIP = 0.45  # legs hidden (sofa, desk): box ends within this many torso lengths below the hips
+PHONE_ABOVE_NECK = 0.25   # a wrist this many torso lengths above the shoulder line, beside the head = phone at the ear
 FRONTAL_SEAT_DROP = 0.56  # knee less than this many torso lengths below the hip (both legs) = seated facing us
 FLOOR_HIP = 0.25         # hips within this share of the box height above its bottom = sitting on the floor
 
@@ -242,11 +244,16 @@ class ActionRecognizer:
         if too_small(d, self.frame_size):
             return "unknown"
         if not full_body(kp):
-            # upper body only: no posture can be judged. Arm actions still can.
+            # upper body only: standing, lying or falling can't be judged. Arm actions still can, and so can
+            # sitting behind a sofa or desk (2026-12-22: 81% "unknown" with two people sitting close to the phone).
             if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
                 return "hands_up"
             if self.punching(d.track_id):
                 return "punching"
+            if self.on_phone(d.track_id):
+                return "using_phone"
+            if self._seated_hidden_legs(d, kp, sh, hip, torso_angle):
+                return "sitting"
             return "unknown"
         # Falling: hip dropped by > 0.4 body heights within ~1s and body now wide/horizontal
         # The drop is measured relative to the bottom of the box (the feet): someone walking towards a high
@@ -277,6 +284,8 @@ class ActionRecognizer:
             return "hands_up"
         if self.punching(d.track_id):
             return "punching"
+        if self.on_phone(d.track_id):
+            return "using_phone"
         across, depth = self.speed_parts(d.track_id)
         spd = max(across, depth * 0.8)
         # a box cut off by the bottom edge of the picture says nothing about where the floor is
@@ -301,6 +310,45 @@ class ActionRecognizer:
             return "walking"
         self.posture_sure[d.track_id] = sure
         return "standing"
+
+    def on_phone(self, tid: int, window: float = 1.0) -> bool:
+        """Phone held to the ear: one wrist clearly above the shoulder line and beside the head, the other low,
+        for most of the last second. Holding the neck keeps the wrist at shoulder level, so it doesn't count."""
+        h = self.history[tid]
+        if not h:
+            return False
+        now = h[-1][0]
+        recent = [s for s in h if now - s[0] <= window]
+        if len(recent) < 4 or now - recent[0][0] < 0.6 * window:
+            return False
+        hits = 0
+        for s in recent:
+            wrists, neck, torso = s[5], s[7], s[8]
+            if wrists is None or neck is None or not torso:
+                continue
+            up = [(neck[1] - w[1]) / torso >= PHONE_ABOVE_NECK and abs(w[0] - neck[0]) / torso <= 0.6 for w in wrists]
+            low = [(w[1] - neck[1]) / torso >= 0.2 for w in wrists]
+            if (up[0] and low[1]) or (up[1] and low[0]):
+                hits += 1
+        return hits >= 0.7 * len(recent)
+
+    def _seated_hidden_legs(self, d: Detection, kp, sh, hip, torso_angle) -> bool:
+        """Sitting with the legs hidden by a sofa or desk: the hips show, the knees don't, the torso is upright
+        and still, and the box ends just below the hips, though not at the picture's bottom edge (there the legs
+        are simply out of view). Someone standing behind a counter looks the same, which is why the hips must
+        also have been still for a second."""
+        if hip is None or sh is None or torso_angle is None or torso_angle > 25:
+            return False
+        if self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95:
+            return False
+        torso = float(np.linalg.norm(sh - hip))
+        if torso <= 0 or (d.bbox[3] - hip[1]) / torso > SEATED_HIDDEN_HIP:
+            return False
+        h = self.history[d.track_id]
+        if len(h) < 4 or h[-1][0] - h[0][0] < 1.0:
+            return False
+        across, depth = self.speed_parts(d.track_id)
+        return across <= 0.15 and depth <= 0.3
 
     @staticmethod
     def _frontal_seat(kp, torso: float) -> bool:

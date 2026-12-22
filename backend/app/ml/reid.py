@@ -51,6 +51,7 @@ MIN_FACE_OBS = 2       # face observations a track needs before it is linked
 MAX_TRACK_OBS = 8
 MIN_BODY_OBS = 3
 CONTINUITY_S = 3.0     # a track starting this soon after another ended nearby on the same camera is that person
+CONTINUITY_FACE_MIN = 0.25  # a carried-over number is dropped when the new track's face is less alike than this
 PROVISIONAL_AFTER = 5  # analysed frames without face/body evidence before an unnamed person gets a number anyway
 TRACK_TTL = 10.0       # seconds a (camera, track) binding survives without a detection
 SIMULTANEOUS_S = 2.0   # two cameras "at the same moment"
@@ -170,6 +171,8 @@ class _Track:
     n: int = 0                 # frames this track was observed
     last_box: tuple[float, float, float] | None = None  # (cx, cy, height) at last sighting, for continuity
     provisional: bool = False  # numbered before there was evidence to look for an earlier identity
+    unverified: bool = False   # number carried over by position only (continuity): checked against the face first
+    refused: set = field(default_factory=set)  # numbers this track's face showed it is not
 
 
 class BodyEncoder:
@@ -333,6 +336,8 @@ class GlobalReID:
                     t.gid = self.resolve(t.gid)
                     if t.gid not in self.ids:
                         t.gid = None
+                if t.gid is not None and t.unverified:
+                    self._verify_continuity(key, t)
                 if t.gid is not None and t.provisional and (len(t.faces) >= MIN_FACE_OBS or len(t.bodies) >= MIN_BODY_OBS):
                     self._relink(key, t, device_id, now)
                 if t.gid is None:
@@ -404,13 +409,32 @@ class GlobalReID:
             if not (0.15 < gap <= CONTINUITY_S):
                 continue
             gid = self.resolve(o.gid)
-            if gid not in self.ids or self._held_now(gid, key, now):
+            if gid not in self.ids or gid in t.refused or self._held_now(gid, key, now):
                 continue
             ox, oy, oh = o.last_box
             dist = math.hypot(cx - ox, cy - oy) / max(oh, h)
             if dist <= 0.75 + 0.5 * gap and (best_d is None or dist < best_d):
                 best, best_d = gid, dist
         return best
+
+    def _verify_continuity(self, key, t: _Track) -> None:
+        """A number carried over by position alone can be wrong: on 2026-12-22 one person stood up and a friend sat
+        down where they had been, and the friend got their number. Once the new track shows a face, compare it with
+        the identity's face; a clear mismatch drops the number (the track is then matched afresh)."""
+        g = self.ids.get(t.gid)
+        if g is None:
+            t.unverified = False
+            return
+        if len(t.faces) >= MIN_FACE_OBS:
+            sig = _norm(np.mean(t.faces, axis=0))
+            if g.face_sig is not None and g.face_sig.shape == sig.shape and float(g.face_sig @ sig) < CONTINUITY_FACE_MIN:
+                log.info("reid %s/%s: dropped %s (continuity, face %.2f)", key[0], key[1], g.label, float(g.face_sig @ sig))
+                g.active.discard(key)
+                t.refused.add(g.gid)
+                t.gid = None
+            t.unverified = False
+        elif t.n > PROVISIONAL_AFTER * 6:
+            t.unverified = False  # no face ever showed: keep the number
 
     def _held_now(self, gid: int, key, now: float) -> bool:
         """Another track that is in view right now carries this number."""
@@ -478,7 +502,7 @@ class GlobalReID:
         t.gid = keep.gid
 
     def _assign(self, key, t: _Track, d: Detection, device_id: int, now: float) -> DetectedEvent | None:
-        busy = self._busy(key, device_id, now)
+        busy = self._busy(key, device_id, now) | t.refused
         gid, score, via = None, 0.0, None
         if d.person_id is not None:  # enrolled identity: strongest cue
             cands = [g for g in self.ids.values() if g.person_id == d.person_id and g.gid not in busy and g.status == "active"]
@@ -507,6 +531,7 @@ class GlobalReID:
             return None
         log.info("reid %s/%s: -> %s via %s %s", key[0], key[1], self.ids[gid].label, via, info)
         t.gid = gid
+        t.unverified = via == "continuity"
         g = self.ids[gid]
         g.dirty = True
         g.pending_via = via
@@ -522,12 +547,14 @@ class GlobalReID:
     def _update_identity(self, g: GlobalIdentity, t: _Track, d: Detection, device_id: int, device_name: str,
                          img: np.ndarray | None, now: float) -> None:
         emb = getattr(d, "face_embedding", None)
+        if t.unverified:
+            emb = None  # not yet sure this is the same person: don't let their face or body reshape the identity
         if t.faces and emb is not None:
             sig = _norm(np.mean(t.faces, axis=0))
             g.face_sig = sig if g.face_sig is None or g.face_sig.shape != sig.shape else _norm(0.8 * g.face_sig + 0.2 * sig)
             g.face_obs += 1
             g.dirty = True
-        if t.bodies and (now - g.body_seen > 1.0 or g.body_sig is None):
+        if t.bodies and not t.unverified and (now - g.body_seen > 1.0 or g.body_sig is None):
             sig = _norm(np.mean(t.bodies, axis=0))
             g.body_sig = sig if g.body_sig is None or g.body_sig.shape != sig.shape else _norm(0.8 * g.body_sig + 0.2 * sig)
             g.body_seen = now

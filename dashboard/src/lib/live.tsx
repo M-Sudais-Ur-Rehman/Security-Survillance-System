@@ -17,7 +17,7 @@ export interface DetectionMsg {
 export interface LabelingMsg { task: string; label: string; state: "countdown" | "recording" | "done"; remaining: number; count: number }
 export interface FrameMsg {
   type: "frame"; device_id: number; ts: number; jpeg: string; width: number; height: number;
-  detections: DetectionMsg[]; recording: boolean; latency_ms: number; labeling?: LabelingMsg | null;
+  detections: DetectionMsg[]; pairs?: { a: number; b: number; label: string }[]; recording: boolean; latency_ms: number; labeling?: LabelingMsg | null;
 }
 /** Live event normalised to the REST EventRow shape, plus the rule that fired. */
 export type LiveEvent = EventRow & { rule?: string | null };

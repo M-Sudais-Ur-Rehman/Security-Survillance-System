@@ -35,6 +35,27 @@ function drawBracket(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: 
   ctx.stroke();
 }
 
+const PAIR_TEXT: Record<string, string> = { interaction: "together", approach: "approaching", touching: "touching", fight: "fight" };
+
+/** Two people interacting: a dashed line between their boxes with the interaction's name in the middle. */
+function drawPairs(ctx: CanvasRenderingContext2D, f: FrameMsg, scale: number) {
+  const byTrack = new Map(f.detections.map((d) => [d.track_id, d]));
+  for (const p of f.pairs ?? []) {
+    const a = byTrack.get(p.a), b = byTrack.get(p.b);
+    if (!a || !b) continue;
+    const ax = (a.bbox[0] + a.bbox[2]) / 2 * f.width, ay = (a.bbox[1] * 0.6 + a.bbox[3] * 0.4) * f.height;
+    const bx = (b.bbox[0] + b.bbox[2]) / 2 * f.width, by = (b.bbox[1] * 0.6 + b.bbox[3] * 0.4) * f.height;
+    const danger = DANGER_ACTIONS.has(p.label) || p.label === "fight";
+    const color = danger ? "#fb7185" : "#fcd34d";
+    ctx.strokeStyle = color; ctx.lineWidth = 2 * scale; ctx.setLineDash([7 * scale, 5 * scale]);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); ctx.setLineDash([]);
+    const text = titleCase(PAIR_TEXT[p.label] ?? p.label);
+    const w = ctx.measureText(text).width + 12 * scale, h = 18 * scale, mx = (ax + bx) / 2, my = (ay + by) / 2;
+    ctx.fillStyle = color; ctx.globalAlpha = 0.95; ctx.fillRect(mx - w / 2, my - h / 2, w, h); ctx.globalAlpha = 1;
+    ctx.fillStyle = "#020617"; ctx.fillText(text, mx - w / 2 + 6 * scale, my + h / 2 - 5 * scale);
+  }
+}
+
 export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: FrameMsg, opts: { boxes: boolean; skeleton: boolean }) {
   if (c.width !== f.width || c.height !== f.height) { c.width = f.width; c.height = f.height; }
   const ctx = c.getContext("2d")!;
@@ -42,6 +63,7 @@ export function renderFrame(c: HTMLCanvasElement, img: HTMLImageElement, f: Fram
   const scale = Math.max(1, f.width / 640);
   ctx.font = `600 ${Math.round(12 * scale)}px Inter, system-ui, sans-serif`;
   const placed: [number, number, number, number][] = []; // label rects already drawn (avoid overlaps)
+  if (opts.boxes && f.pairs?.length) drawPairs(ctx, f, scale);
   for (const d of f.detections) {
     const x1 = d.bbox[0] * f.width, y1 = d.bbox[1] * f.height, x2 = d.bbox[2] * f.width, y2 = d.bbox[3] * f.height;
     const act = (d.action || "").toLowerCase();

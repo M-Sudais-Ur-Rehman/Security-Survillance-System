@@ -310,3 +310,40 @@ def test_tracker_split_keeps_the_number():
     for i in range(6):
         r.observe(1, "cam1", [d3], None, 4010 + i * 0.2)
     assert d3.global_id != f"G{first}"
+
+
+def test_continuity_number_dropped_when_the_face_is_someone_else():
+    """2026-12-22: one person left a seat and a friend sat down in the same place within a second; the friend
+    got the first person's number. Once the new track shows a face that clearly isn't theirs, it is dropped."""
+    r = new_reid()
+    a, b = person(), person()
+    for i in range(6):
+        d = Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 5000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    sig_before = r.ids[first].face_sig.copy()
+    labels = []
+    for i in range(6):
+        d = Detection(track_id=2, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(b)
+        r.observe(1, "cam1", [d], None, 5002 + i * 0.2)
+        labels.append(d.global_id)
+    assert labels[0] == f"G{first}"  # by position at first
+    assert labels[-1] != f"G{first}"  # then the face shows it's someone else
+    assert float(r.ids[first].face_sig @ sig_before) > 0.99  # and the friend's face never reshaped the identity
+
+
+def test_continuity_number_kept_when_the_face_agrees():
+    r = new_reid()
+    a = person()
+    for i in range(6):
+        d = Detection(track_id=1, bbox=(100, 50, 160, 250), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 6000 + i * 0.2)
+    first = r.tracks[(1, 1)].gid
+    for i in range(6):
+        d = Detection(track_id=2, bbox=(105, 52, 165, 252), conf=0.9)
+        d.face_embedding = noisy(a)
+        r.observe(1, "cam1", [d], None, 6002 + i * 0.2)
+    assert d.global_id == f"G{first}"
