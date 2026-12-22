@@ -200,9 +200,15 @@ class LearnedActionRecognizer:
             return not self.rules.arm_extended(tid)
         if learned == "lying" and rule in ("walking", "running"):
             return True
-        if learned in ("falling", "lying") and rule in ("standing", "walking", "running", "sitting") \
+        if learned in ("falling", "lying") and rule in ("standing", "walking", "running", "sitting", "kneeling") \
                 and self.rules.posture_sure.get(tid, False):
             return True  # the geometry clearly sees an upright or seated body
+        tilt = self.rules.torso_tilt.get(tid)
+        if learned in ("falling", "lying") and rule not in ("falling", "lying") and tilt is not None and tilt < 35:
+            # shoulders straight above the hips: nobody lies or falls like that. A real fall tilts the torso
+            # within a few frames, and the rules' own fall check (hip drop + tilt) still fires.
+            # 2026-12-22 replay of a standing/walking phone test: 4% "falling" shown without this.
+            return True
         return False
 
     @property

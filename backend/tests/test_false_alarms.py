@@ -353,7 +353,8 @@ def _kneel(cx=200.0, top=100.0, torso=100.0):
     k[9] = (cx - 20, hip_y - 10, 0.9); k[10] = (cx + 20, hip_y - 10, 0.9)
     k[11] = (cx - 12, hip_y, 0.9); k[12] = (cx + 12, hip_y, 0.9)
     k[13] = (cx - 14, hip_y + 80, 0.9); k[14] = (cx + 14, hip_y + 80, 0.9)
-    k[15, 2] = k[16, 2] = 0.1  # ankles hidden behind the knees
+    k[15] = (cx - 20, hip_y + 84, 0.9)  # one shin seen lying flat behind the knee
+    k[16, 2] = 0.1                      # the other ankle hidden
     return k
 
 
@@ -431,3 +432,28 @@ def test_blur_gate_flags_only_frames_much_blurrier_than_usual():
     assert flags[8] is True and flags[9] is False
     assert flags[11:16] == [True] * 5
     assert flags[16] is False  # a long blurred stretch becomes the new normal
+
+
+def test_feet_hidden_is_not_kneeling():
+    """2026-12-22 live replay: standing/walking people with hidden feet read as kneeling 14% of the time."""
+    rec = ActionRecognizer()
+    rec.frame_size = (640, 480)
+    for i in range(20):
+        k = _kneel()
+        k[15, 2] = k[16, 2] = 0.1  # no ankle visible: could just as well be standing behind a desk
+        d = Detection(1, (170, 90, 230, k[13, 1] + 8), 0.9, k)
+        rec([d], 1000 + i / 10)
+    assert d.action != "kneeling"
+
+
+def test_learned_fall_on_an_upright_torso_is_overruled():
+    from app.ml.learning.live import LearnedActionRecognizer
+    r = LearnedActionRecognizer()
+    for i in range(5):
+        k = _body(200, 100, 300)
+        k[15, 2] = k[16, 2] = 0.1  # feet unclear: the rules aren't "sure" of the posture
+        r.rules([Detection(1, (150, 100, 250, 400), 0.9, k)], 1000 + i / 10)
+    assert r._geometry_wins(1, "standing", "falling")
+    assert r._geometry_wins(1, "walking", "lying")
+    r.rules.torso_tilt[1] = 70.0  # torso horizontal: the model may be right
+    assert not r._geometry_wins(1, "standing", "falling")

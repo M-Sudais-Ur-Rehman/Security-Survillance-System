@@ -76,6 +76,7 @@ class ActionRecognizer:
         self.last: dict[int, str] = {}  # track_id -> last action decided from a sharp frame
         self.frame_size: tuple[int, int] | None = None  # (w, h), set by the pipeline each frame
         self.posture_sure: dict[int, bool] = {}  # track_id -> the last posture came from clear leg/torso geometry
+        self.torso_tilt: dict[int, float | None] = {}  # track_id -> last torso angle from vertical (None = unseen)
 
     def speed(self, tid: int, window: float = 1.0) -> float:
         """Body speed in body-heights per second (scale-invariant): the larger of the two parts below."""
@@ -205,6 +206,7 @@ class ActionRecognizer:
         for tid in [t for t, h in self.history.items() if now - h[-1][0] > HISTORY_SECONDS * 3]:
             del self.history[tid]
             self.posture_sure.pop(tid, None)
+            self.torso_tilt.pop(tid, None)
             self.last.pop(tid, None)
 
     def classify(self, d: Detection) -> str:
@@ -225,6 +227,7 @@ class ActionRecognizer:
 
         hist = self.history[d.track_id]
         self.posture_sure[d.track_id] = False
+        self.torso_tilt[d.track_id] = torso_angle
         if not full_body(kp):
             # upper body only: no posture can be judged. Arm actions still can.
             if nose is not None and lw is not None and rw is not None and lw[1] < nose[1] and rw[1] < nose[1]:
@@ -264,7 +267,7 @@ class ActionRecognizer:
         across, depth = self.speed_parts(d.track_id)
         spd = max(across, depth * 0.8)
         # a box cut off by the bottom edge of the picture says nothing about where the floor is
-        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.98
+        cut = self.frame_size is not None and d.bbox[3] >= self.frame_size[1] * 0.95
         if not cut and self._kneeling(kp, d.bbox, torso_angle):
             self.posture_sure[d.track_id] = True
             return "kneeling"
@@ -308,11 +311,18 @@ class ActionRecognizer:
         if any((bbox[3] - k[1]) / h > 0.12 for k in knees):
             return False
         thigh = max(g[1] for g in legs)
+        seen = False
         for ai, k in ((L_ANKLE, _pt(kp, L_KNEE)), (R_ANKLE, _pt(kp, R_KNEE))):
             a = _pt(kp, ai)
-            if a is not None and k is not None and a[1] - k[1] > 0.5 * thigh:
+            if a is None or k is None:
+                continue
+            seen = True
+            if a[1] - k[1] > 0.5 * thigh:
                 return False  # this ankle hangs well below its knee: the leg is standing on it
-        return True
+        # Without a visible ankle there is no telling a kneeling person from a standing one whose feet are
+        # hidden (desk, cut off a little above the picture's edge): 14% of a standing/walking phone test read
+        # "kneeling" on 2026-12-22. Only call it when a shin is seen lying flat.
+        return seen
 
     @staticmethod
     def _sitting(kp, sh, hip, ank, torso_angle) -> tuple[bool, bool]:
