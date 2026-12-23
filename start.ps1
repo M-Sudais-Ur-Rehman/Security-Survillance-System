@@ -73,4 +73,4 @@ Write-Host "  Press Ctrl+C to stop."
 Write-Host ""
 Start-Job -ScriptBlock { param($u) Start-Sleep 6; Start-Process $u } -ArgumentList "$($scheme)://localhost:8000" | Out-Null
 Push-Location $backend
-try { & $venvPy @args } finally { Pop-Location }
+try { & $venvPy @uvArgs } finally { Pop-Location }
